@@ -59,6 +59,13 @@
 #define G_PANEL_IDEAL_VA      0x004B8AB0u   /* TEasy_Panel vtable + 0x110 (base 0x004B8590) */
 #define G_PANEL_IDEAL         sub_004B8AB0
 #define G_TECH_TREE_VTABLE    0x00659D4Cu   /* the tech tree screen (base 0x00656D24) */
+#define G_TECH_TREE_DRAW_VA   0x00469F90u   /* tech tree vtable + 0x3C (base 0x00469510) */
+#define G_TECH_TREE_DRAW      sub_00469F90
+#define G_TECH_TREE_DELETE_VA 0x00463F50u   /* tech tree vtable + 0x00 (base 0x00463520) */
+#define G_TECH_TREE_DELETE    sub_00463F50
+#define G_HOTKEYS_VTABLE      0x00661878u   /* the hotkeys screen (base 0x0065E858) */
+#define G_HOTKEYS_DELETE_VA   0x005270D0u   /* hotkeys vtable + 0x00 (base 0x00525630) */
+#define G_HOTKEYS_DELETE      sub_005270D0
 #define G_AREA_FILL           0x00474160u
 #define G_AREA_LOCK           0x00472A70u
 #define G_AREA_UNLOCK         0x00472B20u
@@ -104,7 +111,14 @@
 #define G_PANEL_SIZE          sub_004B6260
 #define G_PANEL_IDEAL_VA      0x004B8590u   /* TEasy_Panel vtable + 0x110: the size it was made for (+0xF8, +0xFC) */
 #define G_PANEL_IDEAL         sub_004B8590
-#define G_TECH_TREE_VTABLE    0x00656D24u   /* the tech tree screen: draws at the draw area's size */
+#define G_TECH_TREE_VTABLE    0x00656D24u   /* the tech tree screen */
+#define G_TECH_TREE_DRAW_VA   0x00469510u   /* tech tree vtable + 0x3C */
+#define G_TECH_TREE_DRAW      sub_00469510
+#define G_TECH_TREE_DELETE_VA 0x00463520u   /* tech tree vtable + 0x00 */
+#define G_TECH_TREE_DELETE    sub_00463520
+#define G_HOTKEYS_VTABLE      0x0065E858u   /* the hotkeys screen (800x600) */
+#define G_HOTKEYS_DELETE_VA   0x00525630u   /* hotkeys vtable + 0x00 */
+#define G_HOTKEYS_DELETE      sub_00525630
 #define G_AREA_FILL           0x004736C0u
 #define G_AREA_LOCK           0x00471FD0u
 #define G_AREA_UNLOCK         0x00472080u

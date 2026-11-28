@@ -763,9 +763,12 @@ for _k in GAMES:
 for _k, _args, _tag in (('base', ['--size', '1024'], '1024'), ('base', ['--res', '2560x1440'], '2560x1440'),
                         ('cc', ['--res', '1920x1080'], '1920x1080')):
     CHECKS.append(Check('popups/%s-%s' % (_k, _tag), 'functional', res_mode_fn(
-        _k, 'popups', _args, ['b_menu', 'b_objectives', 'b_chat', 'b_diplomacy', 'b_techtree', 'c_save_typed', 'd_load', 'e_about'],
-        'res_check.py popups at %s: menu, Objectives, Chat, Diplomacy, About centred; the tech tree; Save and '
-        'Load screens at the size that fits, centred (%s)' % (_tag, GAMES[_k]['title'])), _k, 3.5))
+        _k, 'popups', _args,
+        ['b_menu', 'b_objectives', 'b_chat', 'b_diplomacy', 'b_techtree', 'b_techtree_scrolled',
+         'c_save_typed', 'd_load', 'e_about', 'f_hotkeys', 'f_hotkeys_group', 'f_options_back'],
+        'res_check.py popups at %s: menu, Objectives, Chat, Diplomacy, About centred; Tech Tree (native mode, '
+        'lower-half legend and scroll); Save and Load screens centred; Hotkeys (800x600 under --res, group switch, '
+        'Back to Options) (%s)' % (_tag, GAMES[_k]['title'])), _k, 4.0))
 # Games made while the mode is already WxH: the in-game Load (before and after a Screen Size
 # round trip) and Restart, laid out as the first game (widescreen.c, lay_out_skipped).
 for _k in GAMES:

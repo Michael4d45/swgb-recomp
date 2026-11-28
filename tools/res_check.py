@@ -30,10 +30,13 @@ i_score, j_menus.
 popups: a skirmish at --size (wide: the third size, WxH with --res), then
 every window it opens over the map, each shot before and after: the game menu,
 Objectives, Chat, Diplomacy (dialogs: centred on the screen), the tech tree
-(the whole screen), Save Game with a name typed and OK, Load (Yes, then the
-Saved Game screen and Cancel) and About. At WxH the Save and Load screens are
-the largest of the game's sizes that fits, centred, black around them
-(widescreen.c, "full screens shown in a game").
+(scrolled and closed), Save Game with a name typed and OK, Load (Yes, then the
+Saved Game screen and Cancel), About, and Options -> Hotkeys (group switched,
+Back to Options, Escape). At WxH the Save and Load screens are the largest of
+the game's sizes that fits, centred, black around them (widescreen.c, "full
+screens shown in a game"); the tech tree switches to the largest native size
+that fits and Hotkeys switches to 800x600 so the presenter scales them to fill
+the window, restoring WxH when closed.
 
 load: a skirmish at WxH (the third size), saved, then the game menu's Load
 (Yes, the save, OK); Options to 1024x768 and back to WxH, Load again; then
@@ -165,6 +168,56 @@ def check_game(rep, img, size, what):
                   '%s: %dx%d (want %dx%d), HUD grey %.0f' % (what, w, h, size[0], size[1], img[h - 120:, :].mean()))
 
 
+def check_tech_tree(rep, img, scrolled, size, what):
+    """The tech tree at SIZE (fit(w, h) under --res): full upper and lower halves (the
+    bottom-left legend box and 4th Tech Level band are drawn, not dropped to black),
+    and scrolling changes the tree body."""
+    import numpy as np
+    if img is None:
+        return rep.ok(False, '%s: no shot' % what)
+    h, w = img.shape
+    top = float(img[:h // 2, :].mean())
+    bot = float(img[h // 2:, :].mean())
+    leg = img[h * 3 // 4:h - 24, 16:w // 3]
+    band4 = img[h * 3 // 4:h - 32, w // 3:w - 16]
+    leg_mean = float(leg.mean()) if leg.size else 0.0
+    leg_nz = float((leg > 10).mean()) if leg.size else 0.0
+    band4_nz = float((band4 > 10).mean()) if band4.size else 0.0
+    ok_draw = rep.ok(
+        (w, h) == size and top > 15 and bot > 15 and leg_mean > 25 and leg_nz > 0.70 and band4_nz > 0.25,
+        '%s: %dx%d (want %dx%d), grey top %.0f bot %.0f, legend %.0f (%.0f%% lit), 4th band %.0f%% lit'
+        % (what, w, h, size[0], size[1], top, bot, leg_mean, leg_nz * 100, band4_nz * 100))
+    if scrolled is None or scrolled.shape != img.shape:
+        return rep.ok(False, '%s scrolled: no matching shot' % what) and ok_draw
+    diff = float(np.abs(scrolled[h // 8:h - 48, :] - img[h // 8:h - 48, :]).mean())
+    ok_scroll = rep.ok(diff > 5.0, '%s scrolled: tree body changed by %.1f grey levels' % (what, diff))
+    return ok_draw and ok_scroll
+
+
+def check_hotkeys(rep, img, group, size, origin, what):
+    """The Hotkeys screen at SIZE (800x600 under --res, or the native size with the 800x600
+    panel at ORIGIN): its panel is drawn across all 800x600 and clicking a hotkey group
+    updates the command list."""
+    import numpy as np
+    if img is None:
+        return rep.ok(False, '%s: no shot' % what)
+    h, w = img.shape
+    ox, oy = origin
+    panel = img[oy + 40:oy + 560, ox + 40:ox + 760]
+    lower = img[oy + 300:oy + 560, ox + 40:ox + 760]
+    p_mean = float(panel.mean()) if panel.size else 0.0
+    l_mean = float(lower.mean()) if lower.size else 0.0
+    ok_draw = rep.ok(
+        (w, h) == size and p_mean > 15 and l_mean > 15,
+        '%s: %dx%d (want %dx%d), panel grey %.0f, lower %.0f' % (what, w, h, size[0], size[1], p_mean, l_mean))
+    if group is None or group.shape != img.shape:
+        return rep.ok(False, '%s group switch: no matching shot' % what) and ok_draw
+    lst = slice(oy + 80, oy + 420), slice(ox + 320, ox + 740)
+    diff = float(np.abs(group[lst] - img[lst]).mean())
+    ok_group = rep.ok(diff > 4.0, '%s group switch: command list changed by %.1f grey levels' % (what, diff))
+    return ok_draw and ok_group
+
+
 def quit_to_menus(sc, lay, t):
     """The HUD's Menu button (h_menu), Quit Current Game, Yes: the score screen (i_score); its
     Main Menu (j_menus). Returns when the menus are up."""
@@ -270,16 +323,30 @@ def run_popups(a):
         lay = screens.layout(a.kind, int(a.size))
         radio = int(a.size)
     w, h = lay.w, lay.h
+    fw, fh = fit(w, h)
     sc = Shots(a.out)
     t = screens.to_skirmish(sc, lay, 13, radio) + LOAD
     sc.snap(t, 'a_map')
-    for name in screens.HUD_BUTTONS:
+    dialogs = [name for name in screens.HUD_BUTTONS if name != 'techtree']
+    for name in dialogs:
         sc.move(t + 1, lay.hud[name])
         sc.snap(t + 2.5, 'b_%s_before' % name)
         sc.click(t + 3, lay.hud[name])
         sc.snap(t + 6, 'b_%s' % name)
         sc.at(t + 7, 'esc')
         t += 9
+    # Tech Tree: native fit(w, h) under --res; park cursor inside so it stays on the
+    # left legend, then edge-scroll right and close back to (w, h).
+    sc.click(t + 2, lay.hud['techtree'])
+    sc.move(t + 2.3, (fw // 2, fh // 2))
+    sc.snap(t + 5.5, 'b_techtree')
+    sc.move(t + 6, (fw - 2, fh // 2))
+    sc.move(t + 8, (fw // 2, fh // 2))
+    sc.snap(t + 9, 'b_techtree_scrolled')
+    sc.at(t + 10, 'esc')
+    sc.move(t + 11, SAFE)
+    sc.snap(t + 14, 'b_techtree_back')
+    t += 16
     # Save Game: a name, OK, back in the game
     sc.click(t + 1, lay.hud['menu'])
     sc.click(t + 3, lay.game_menu['save'])
@@ -308,6 +375,22 @@ def run_popups(a):
     sc.snap(t + 7, 'e_about')
     sc.at(t + 8, 'esc')
     t += 10
+    # Hotkeys (Game Menu -> Options -> Hotkeys): 800x600 under --res, else centred 800x600.
+    hox, hoy = (0, 0) if a.size == 'wide' else ((w - 800) // 2, (h - 600) // 2)
+    sc.snap(t + 0.5, 'f_before')
+    sc.click(t + 1.5, lay.hud['menu'])
+    sc.click(t + 3.5, lay.game_menu['options'])
+    sc.click(t + 6.5, lay.options_hotkeys)
+    sc.move(t + 7, (hox + 400, hoy + 300))
+    sc.snap(t + 10, 'f_hotkeys')
+    sc.click(t + 11.5, (hox + 180, hoy + 122))   # 2nd Hotkey Group ("Game Commands")
+    sc.snap(t + 14, 'f_hotkeys_group')
+    sc.click(t + 15.5, (hox + 223, hoy + 559))   # Back to Options
+    sc.move(t + 16.5, SAFE)
+    sc.snap(t + 19.5, 'f_options_back')
+    sc.at(t + 20.5, 'esc')
+    sc.snap(t + 23.5, 'f_back')
+    t += 25
     extra = ['--res', '%dx%d' % a.res] if a.res else []
     saves = os.path.join(a.game, 'SaveGame')
     for f in os.listdir(saves) if os.path.isdir(saves) else []:
@@ -319,12 +402,10 @@ def run_popups(a):
     print('SetDisplayMode calls:', ', '.join('%dx%d' % m for m in modes) or 'none')
     rep.ok((w, h) in modes, 'the skirmish at %dx%d' % (w, h))
     check_game(rep, grey(a, 'a_map'), (w, h), 'the map')
-    for name in screens.HUD_BUTTONS:
-        if name == 'techtree':   # the whole screen, laid out at its size (left full size at WxH)
-            b = popup_box(grey(a, 'b_techtree_before'), grey(a, 'b_techtree'))
-            rep.ok(bool(b) and b[2] - b[0] >= 0.8 * w, 'the tech tree across the screen: box %s' % (b,))
-        else:
-            check_centred(rep, grey(a, 'b_%s_before' % name), grey(a, 'b_%s' % name), name)
+    for name in dialogs:
+        check_centred(rep, grey(a, 'b_%s_before' % name), grey(a, 'b_%s' % name), name)
+    check_tech_tree(rep, grey(a, 'b_techtree'), grey(a, 'b_techtree_scrolled'), (fw, fh), 'tech tree')
+    check_game(rep, grey(a, 'b_techtree_back'), (w, h), 'tech tree closed: back in the game')
     check_full_screen(rep, grey(a, 'c_save'), 'Save Game')
     check_game(rep, grey(a, 'c_saved'), (w, h), 'saved: back in the game')
     rep.ok(os.path.isdir(saves) and any(f.lower().startswith('rescheck') for f in os.listdir(saves)),
@@ -332,6 +413,10 @@ def run_popups(a):
     check_full_screen(rep, grey(a, 'd_load'), 'Load: the Saved Game screen')
     check_game(rep, grey(a, 'd_back'), (w, h), 'Cancel: back in the game')
     check_centred(rep, grey(a, 'e_about_before'), grey(a, 'e_about'), 'about')
+    hk_size = (800, 600) if a.size == 'wide' else (w, h)
+    check_hotkeys(rep, grey(a, 'f_hotkeys'), grey(a, 'f_hotkeys_group'), hk_size, (hox, hoy), 'Hotkeys')
+    check_centred(rep, grey(a, 'f_before'), grey(a, 'f_options_back'), 'Hotkeys: Back to Options')
+    check_game(rep, grey(a, 'f_back'), (w, h), 'Hotkeys: back in the game')
     rep.ok(rc == 4 and not runner.events(text), 'no fault, no unresolved call: exit %d (4: the watchdog)' % rc)
     return 1 if rep.fails else 0
 

@@ -50,6 +50,11 @@ static int g_base_w, g_base_h;
 static int g_fit_w, g_fit_h;   /* the largest of the game's sizes within WxH: full screens */
 static uint32_t g_screen;   /* the game screen laid out at WxH */
 static int g_map_h = 774;   /* the map view's height in the base layout */
+/* A full-screen modal opened in a game (tech tree, hotkeys) switches the mode
+ * to a native game size so its art and layout line up and the presenter scales
+ * it to fill the window; closing it restores WxH. */
+static uint32_t g_modal_panel;
+static int g_modal_w, g_modal_h;
 
 void G_SET_SCREEN_SIZE(void);
 void G_SCREEN_SIZE(void);
@@ -59,6 +64,9 @@ void G_SCREEN_PAINT(void);
 void G_SCREEN_DELETE(void);
 void G_PANEL_SIZE(void);
 void G_PANEL_IDEAL(void);
+void G_TECH_TREE_DRAW(void);
+void G_TECH_TREE_DELETE(void);
+void G_HOTKEYS_DELETE(void);
 
 static FILE* g_trace;
 static int g_trace_on;
@@ -102,6 +110,10 @@ static void lay_out_skipped(uint32_t game);
 static void hook_set_screen_size(void) {
     uint32_t game = g_ecx;
     int wide = ARG(0) == 1280 && ARG(1) == 1024;
+    /* Any mode change the game itself initiates (such as quitting to 800x600
+     * menus while a modal screen is open) supersedes modal restore. */
+    g_modal_panel = 0;
+    g_modal_w = g_modal_h = 0;
     if (wide) {
         printf("[res] screen size 1280x1024 -> %dx%d\n", widescreen_w, widescreen_h);
         ARG(0) = (uint32_t)widescreen_w;
@@ -576,21 +588,53 @@ void widescreen_LoadStringA(void) {
 }
 #endif
 
+/* Call G_SET_SCREEN_SIZE directly (bypassing hook_set_screen_size's 1280x1024
+ * rewrite) with every guest register preserved, so a modal screen can enter a
+ * native DirectDraw mode and restore WxH on close. */
+static void call_set_screen_size(uint32_t game, int w, int h) {
+    uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;
+    uint32_t ebx = g_ebx, ebp = g_ebp, esi = g_esi, edi = g_edi;
+    uint32_t esp = g_esp, caller = g_cur_func;
+    g_esp -= 4; MEM32(g_esp) = (uint32_t)h;
+    g_esp -= 4; MEM32(g_esp) = (uint32_t)w;
+    g_esp -= 4; MEM32(g_esp) = 0;
+    g_ecx = game;
+    G_SET_SCREEN_SIZE();
+    g_cur_func = caller;
+    g_esp = esp;
+    g_eax = eax; g_ecx = ecx; g_edx = edx;
+    g_ebx = ebx; g_ebp = ebp; g_esi = esi; g_edi = edi;
+}
+
 /* ---- full screens shown in a game ------------------------------------------
- * A screen of its own opened in a game (Save Game, Load Game, the tech tree)
- * is a panel without a parent that TPanel::setup (sub_004B54F0) sizes to
- * the draw area: x, y, w, h at +0xA0, +0xA4, +0xB0 (and its maximum +0xB4),
- * +0xB8 (+0xBC), placed by handle_size (+0x34 == 0: x, y, w, h as given).
- * Its constructor then places its children in proportion to its width and
- * height (from a design at 800x600: sub_004BA220 and the other child makers
- * scale by +0x14/+0x18 over +0xF8/+0xFC), and its background is the art the
- * game has for 800x600, 1024x768 or 1280x1024. At WxH it is made the largest
- * of those sizes that fits, centred, with the game's black around it: it
- * looks as it does at that size. */
+ * A screen of its own opened in a game (Save Game, Load Game) is a panel
+ * without a parent that TPanel::setup (sub_004B54F0) sizes to the draw area:
+ * x, y, w, h at +0xA0, +0xA4, +0xB0 (and its maximum +0xB4), +0xB8 (+0xBC),
+ * placed by handle_size (+0x34 == 0: x, y, w, h as given). Its constructor
+ * then places its children in proportion to its width and height (from a
+ * design at 800x600: sub_004BA220 and the other child makers scale by
+ * +0x14/+0x18 over +0xF8/+0xFC), and its background is the art the game has
+ * for 800x600, 1024x768 or 1280x1024. At WxH it is made the largest of those
+ * sizes that fits, centred, with the game's black around it: it looks as it
+ * does at that size.
+ *
+ * The tech tree and Hotkeys switch to a native mode instead (g_fit_w x g_fit_h
+ * for the tech tree, 800x600 for Hotkeys) so the presenter scales them to fill
+ * the window with exact mouse mapping: the tech tree's art, row scale and red X
+ * icon only align at the game's own sizes (height > 1200 falls back to 1024x768
+ * art against a 2.0 row scale), and Hotkeys hardcodes an 800x600 panel with
+ * fixed button coordinates that would otherwise appear tiny at high --res. */
+static int modal_target(uint32_t p, int* tw, int* th) {
+    uint32_t vt = MEM32(p);
+    if (MEM32(p + 0x40) != 0) return 0;
+    if (vt == G_TECH_TREE_VTABLE) { *tw = g_fit_w; *th = g_fit_h; return 1; }
+    if (vt == G_HOTKEYS_VTABLE)   { *tw = 800;     *th = 600;     return 1; }
+    return 0;
+}
+
 static int full_screen_panel(uint32_t p) {
-    /* The tech tree is left full size: it lays out at any size, and draws
-     * past a smaller panel (a fault at 1920x1080, garbage at 2560x1440). */
-    return MEM32(p + 0x40) == 0 && MEM32(p) != G_SCREEN_VTABLE && MEM32(p) != G_TECH_TREE_VTABLE;
+    uint32_t vt = MEM32(p);
+    return MEM32(p + 0x40) == 0 && vt != G_SCREEN_VTABLE && vt != G_TECH_TREE_VTABLE && vt != G_HOTKEYS_VTABLE;
 }
 
 /* TPanel vtable + 0x5C: handle_size(w, h), the draw area's size. setup calls it
@@ -598,7 +642,28 @@ static int full_screen_panel(uint32_t p) {
  * the insets +0xA0..+0xAC (left, top, right, bottom; +0x34 == 1). */
 static void hook_panel_size(void) {
     uint32_t p = g_ecx;
-    int W = widescreen_w, H = widescreen_h, dx = (W - g_fit_w) / 2, dy = (H - g_fit_h) / 2;
+    int W = widescreen_w, H = widescreen_h, tw = 0, th = 0;
+    if ((int)ARG(0) == W && (int)ARG(1) == H && modal_target(p, &tw, &th) && (tw != W || th != H)) {
+        uint32_t game = MEM32(G_GAME);
+        if (game) {
+            printf("[res] modal screen %08X (vtable %08X): %dx%d -> %dx%d\n", p, MEM32(p), W, H, tw, th);
+            g_modal_panel = p;
+            g_modal_w = tw;
+            g_modal_h = th;
+            call_set_screen_size(game, tw, th);
+            if ((int)MEM32(p + 0x34) == 0) {
+                MEM32(p + 0xA0) = 0;
+                MEM32(p + 0xA4) = 0;
+                MEM32(p + 0xB0) = MEM32(p + 0xB4) = (uint32_t)tw;
+                MEM32(p + 0xB8) = MEM32(p + 0xBC) = (uint32_t)th;
+            }
+            ARG(0) = (uint32_t)tw;
+            ARG(1) = (uint32_t)th;
+        }
+        G_PANEL_SIZE();
+        return;
+    }
+    int dx = (W - g_fit_w) / 2, dy = (H - g_fit_h) / 2;
     if ((int)ARG(0) == W && (int)ARG(1) == H && full_screen_panel(p) && (g_fit_w != W || g_fit_h != H)) {
         int mode = (int)MEM32(p + 0x34);
         if (mode == 0 && MEM32(p + 0xA0) == 0 && MEM32(p + 0xA4) == 0 &&
@@ -622,13 +687,49 @@ static void hook_panel_size(void) {
  * (setup passes the draw area's), which picks its art. */
 static void hook_panel_ideal(void) {
     uint32_t p = g_ecx;
-    if ((int)ARG(0) == widescreen_w && (int)ARG(1) == widescreen_h && full_screen_panel(p) &&
+    if (p == g_modal_panel && (int)ARG(0) == widescreen_w && (int)ARG(1) == widescreen_h) {
+        ARG(0) = (uint32_t)g_modal_w;
+        ARG(1) = (uint32_t)g_modal_h;
+    } else if ((int)ARG(0) == widescreen_w && (int)ARG(1) == widescreen_h && full_screen_panel(p) &&
         (int)P_W(p) == g_fit_w && (int)P_H(p) == g_fit_h && (g_fit_w != widescreen_w || g_fit_h != widescreen_h)) {
         ARG(0) = (uint32_t)g_fit_w;
         ARG(1) = (uint32_t)g_fit_h;
     }
     G_PANEL_IDEAL();
 }
+
+/* The tech tree constructor reads its parent's size into stack locals before
+ * TPanel::setup runs (before hook_panel_size switches to g_modal_w x g_modal_h)
+ * and copies those locals into +0xDBC/+0xDC0 at the end of the constructor.
+ * Sync them to the active modal size before drawing or scrolling uses them. */
+static void hook_tech_tree_draw(void) {
+    uint32_t p = g_ecx;
+    if (p == g_modal_panel && ((int)MEM32(p + 0xDBC) != g_modal_w || (int)MEM32(p + 0xDC0) != g_modal_h)) {
+        MEM32(p + 0xDBC) = (uint32_t)g_modal_w;
+        MEM32(p + 0xDC0) = (uint32_t)g_modal_h;
+    }
+    G_TECH_TREE_DRAW();
+}
+
+static void modal_delete(recomp_func_t dtor) {
+    uint32_t p = g_ecx, esp = g_esp;
+    int restore = p && p == g_modal_panel;
+    dtor();
+    if (!restore || p != g_modal_panel) return;
+    g_modal_panel = 0;
+    g_modal_w = g_modal_h = 0;
+    uint32_t game = MEM32(G_GAME);
+    if (!game || !MEM32(game + 0x6C)) return;
+    uint32_t ret = g_eax, esp_after = g_esp;
+    g_esp = esp - 64;   /* below the caller's arguments: room for our own call */
+    printf("[res] modal screen %08X closed: restoring %dx%d\n", p, widescreen_w, widescreen_h);
+    call_set_screen_size(game, widescreen_w, widescreen_h);
+    g_esp = esp_after;
+    g_eax = ret;
+}
+
+static void hook_tech_tree_delete(void) { modal_delete(G_TECH_TREE_DELETE); }
+static void hook_hotkeys_delete(void)   { modal_delete(G_HOTKEYS_DELETE); }
 
 /* vtable 0x0065CE24 + 0x00: the game screen's destructor. */
 static void hook_game_screen_delete(void) {
@@ -649,6 +750,9 @@ static recomp_func_t hooked(uint32_t va) {
     case G_SCREEN_DELETE_VA: return hook_game_screen_delete;
     case G_PANEL_SIZE_VA: return hook_panel_size;
     case G_PANEL_IDEAL_VA: return hook_panel_ideal;
+    case G_TECH_TREE_DRAW_VA: return hook_tech_tree_draw;
+    case G_TECH_TREE_DELETE_VA: return hook_tech_tree_delete;
+    case G_HOTKEYS_DELETE_VA: return hook_hotkeys_delete;
     }
     return NULL;
 }
