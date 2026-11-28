@@ -114,7 +114,7 @@ versions follow [SemVer](https://semver.org/).
 - `tests/unit/recaudio_test.c` and `tests/unit/cdaudio_test.c` moved off
   wall-clock waits onto an injectable clock (`recaudio_test_clock_ms`) and
   output sink (`cdaudio_test_sink`), split one function per case; `cdaudio.c`'s
-  bare `g_out_kind` test mode and unused `cdaudio_shutdown` removed; added
+  bare `g_out_kind` test mode replaced by `out_kind` enum; added
   the `audio/base` functional check (`tools/test.py`).
 - The tools share one home, `tools/swgb/`: `screens.py` (each game's and
   screen size's places as a frozen `Layout`, the routes through the menus)

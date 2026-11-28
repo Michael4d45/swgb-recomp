@@ -177,6 +177,7 @@ static CRITICAL_SECTION g_lock;
 static int g_lock_ok;
 static HANDLE g_wake, g_thread;
 static volatile uint32_t g_gen;
+static volatile int g_quit;
 static uint32_t g_mode = MODE_STOP;
 static int64_t g_pos, g_end;
 static uint32_t g_notify_hwnd;   /* a play with MCI_NOTIFY outstanding: its callback */
@@ -437,7 +438,7 @@ static void out_reset(void) {                /* drop what is queued */
 /* Write frames, waiting for room; 0 when the job changed meanwhile. */
 static int out_write(const int16_t* pcm, int frames, uint32_t gen) {
     while (frames > 0) {
-        if (g_gen != gen) return 0;
+        if (g_gen != gen || g_quit) return 0;
         if (g_written - played() >= QUEUE) {
 #ifdef _WIN32
             if (g_out == OUT_WAVEOUT) { WaitForSingleObject(g_wo_event, 20); continue; }
@@ -532,6 +533,7 @@ static void play_job(uint32_t gen, int64_t pos, int64_t end) {
     int64_t base = pos;
     int last = 0;
     while (pos < end) {
+        if (g_gen != gen || g_quit) { out_reset(); return; }
         int t = track_at(pos);
         int64_t tend = g_tr[t].start + g_tr[t].len;
         int n = CHUNK;
@@ -558,7 +560,7 @@ static void play_job(uint32_t gen, int64_t pos, int64_t end) {
     }
     /* Played to the end: wait until it has been heard, then notify. */
     while (played() < g_written) {
-        if (g_gen != gen) { out_reset(); return; }
+        if (g_gen != gen || g_quit) { out_reset(); return; }
         set_pos(base + played(), gen);
         Sleep(10);
     }
@@ -576,13 +578,14 @@ static void play_job(uint32_t gen, int64_t pos, int64_t end) {
 }
 
 /* For the process's life: the game closes and opens the CD at every game's
- * start, and its exit ends the thread and closes the device. */
+ * start, or shuts it down before rescanning / exiting cleanly. */
 static DWORD WINAPI player(LPVOID unused) {
     (void)unused;
     out_open();
     for (;;) {
         WaitForSingleObject(g_wake, 100);
         lock();
+        if (g_quit) { unlock(); break; }
         uint32_t gen = g_gen;
         int go = g_mode == MODE_PLAY;
         int64_t pos = g_pos, end = g_end;
@@ -590,6 +593,24 @@ static DWORD WINAPI player(LPVOID unused) {
         if (go) play_job(gen, pos, end);
         else if (g_written) out_reset();
     }
+    out_reset();
+#ifdef REC
+    recaudio_stream_close(g_rec);
+    g_rec = -1;
+#endif
+#ifdef _WIN32
+    if (g_out == OUT_WAVEOUT) {
+        for (int i = 0; i < NBUF; i++) waveOutUnprepareHeader(g_wo, &g_hdr[i], sizeof g_hdr[i]);
+        waveOutClose(g_wo);
+        g_wo = NULL;
+        if (g_wo_event) { CloseHandle(g_wo_event); g_wo_event = NULL; }
+    }
+#elif !defined(CDAUDIO_NO_SHIMS)
+    if (g_out == OUT_STREAM) hle_audio_stream_close(g_stream), g_stream = -1;
+#endif
+    g_out = OUT_CLOCK;
+    if (g_dec) stb_vorbis_close(g_dec), g_dec = NULL, g_dec_track = 0;
+    return 0;
 }
 
 /* A new job (play) or none (stop, pause, seek): the player drops the old one. */
@@ -609,6 +630,8 @@ static const char* cmd_name(uint32_t m) {
     return "?";
 }
 
+void cdaudio_shutdown(void);
+
 static uint32_t c_open(uint32_t flags, uint32_t* p, const char* type_name) {
     int cd = (flags & F_OPEN_TYPE_ID) ? (p[2] & 0xFFFF) == DEVTYPE_CD_AUDIO
            : (flags & F_OPEN_TYPE) && type_name && !strncmp(type_name, "cdaudio", 7);
@@ -617,12 +640,13 @@ static uint32_t c_open(uint32_t flags, uint32_t* p, const char* type_name) {
     if (!g_open) {
         /* once per folder: the game closes and opens the CD at every game's start */
         static char scanned[sizeof g_dir] = "\001";
-        if (strcmp(scanned, g_dir)) { scan(); memcpy(scanned, g_dir, sizeof g_dir); }
+        if (strcmp(scanned, g_dir)) { cdaudio_shutdown(); scan(); memcpy(scanned, g_dir, sizeof g_dir); }
         if (!g_ntracks) return E_INVALID_DEVICE_NAME;   /* no disc: the game goes on without music */
         g_format = FMT_MSF;
         g_mode = MODE_STOP;
         g_pos = 0;
         if (!g_wake) g_wake = CreateEventA(NULL, FALSE, FALSE, NULL);
+        g_quit = 0;
         if (!g_thread) g_thread = CreateThread(NULL, 0, player, NULL, 0, NULL);
     }
     g_open++;
@@ -760,6 +784,20 @@ uint32_t cdaudio_command(uint32_t dev, uint32_t msg, uint32_t flags, uint32_t* p
     if (!rc && (flags & F_NOTIFY) && msg != C_PLAY && msg != C_OPEN && p[0]) post(p[0], NOTIFY_SUCCESSFUL);
     if (rc && msg != C_OPEN) printf("[cdaudio] %s: MCI error %u\n", cmd_name(msg), (unsigned)rc);
     return rc;
+}
+
+void cdaudio_shutdown(void) {
+    if (!g_thread) return;
+    lock();
+    g_mode = MODE_STOP;
+    g_notify_hwnd = 0;
+    g_quit = 1;
+    kick();
+    unlock();
+    WaitForSingleObject(g_thread, 2000);
+    CloseHandle(g_thread);
+    g_thread = NULL;
+    g_open = 0;
 }
 
 /* ---- the mixer: the CD line and the wave-out line ----

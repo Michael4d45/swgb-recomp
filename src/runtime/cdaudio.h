@@ -42,6 +42,7 @@ void cdaudio_mixerSetControlDetails(void);
  * comes as type_id (MCI_OPEN_TYPE_ID) or type_name. */
 uint32_t cdaudio_command(uint32_t dev, uint32_t msg, uint32_t flags, uint32_t* parms, const char* type_name);
 void     cdaudio_set_dir(const char* dir);          /* the tracks' folder; NULL: the game's Music */
+void     cdaudio_shutdown(void);
 
 /* The sound slider: the wave-out line's volume as a gain (0..1), each time
  * the game sets it. It points at what plays the game's DirectSound

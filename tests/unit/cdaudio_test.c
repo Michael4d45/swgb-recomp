@@ -377,6 +377,7 @@ int main(int argc, char** argv) {
             test_errors();
             test_no_disc();
         }
+        cdaudio_shutdown();
     }
     if (fails) { printf("%d FAILED\n", fails); return 1; }
     printf("OK\n");
