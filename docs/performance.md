@@ -63,16 +63,24 @@ where `play.ps1`'s `--fps 179` got 111 for a whole core.
    `__local_unwind2` (native32 answers those differently). pcrecomp has a
    cache of its own (`RECOMP_RESOLVE_CACHE`), but it is compiled into the
    generated code. `SWGB_NO_RESOLVE_CACHE=1` turns this one off.
-4. **The presenter draws only what changed** (`scaler.c`, `present.c`).
-   Each shown frame was converted to 32 bits, scaled and copied to the
-   window whole: at 2560x1440 that was 57% of the game thread (`scale` 27%,
-   `to32` 15%, the GDI copy 15%). Now the frame is compared with the last
-   row by row, and only changed rows are converted, scaled and drawn (DWM
-   keeps the rest of the window's picture); the scaler is separable (each
-   source row scaled across once, picture rows copied or blended with SSE2);
-   at 1:1 the converted frame is the picture. It is bit for bit the old
-   scaler's (`tools/present_bench.c`). The whole picture is drawn at a
-   resize, a mode or display change, a filter change, and once a second.
+4. **The presenter draws only dirty bands** (`scaler.c`, `present.c`,
+   `present_d3d.c`). Each shown frame was converted to 32 bits, scaled and
+   copied to the window whole: at 2560x1440 that was 57% of the game thread
+   (`scale` 27%, `to32` 15%, the GDI copy 15%). Now the frame is compared with
+   the last row by row and each changed source row is converted (and, when
+   scaled, horizontally resampled) immediately while still in cache; unchanged
+   interior rows are skipped even when distant bands change on the same frame
+   (e.g. a unit near the top and another near the bottom, or `--smooth`
+   updating 80-90 frames/s). Changed picture rows are coalesced into up to 16
+   `[y0, y1)` bands (gaps under 16 rows merged; >16 spans or a fresh frame
+   collapse to `[0, dh)`), and both GDI (`SetDIBitsToDevice`) and Direct3D 11
+   (`UpdateSubresource`) upload only those bands (DWM keeps the rest of the
+   window's picture). The scaler is separable (picture rows copied or blended
+   with SSE2, touching only rows whose vertical filter taps read a changed
+   source row); at 1:1 the converted frame is the picture. Output and banded
+   uploads are bit for bit the old scaler's across all four filters
+   (`tools/present_bench.c`). The whole picture is drawn at a resize, a mode
+   or display change, a filter change, and once a second.
 5. **A WM_PAINT is not damage** (`host.c`, `present.c`). The game draws
    every frame through its own `UpdateWindow` -> `WM_PAINT`, and the host
    treated each one as damage: it killed and re-armed the pacing timer
@@ -87,26 +95,41 @@ where `play.ps1`'s `--fps 179` got 111 for a whole core.
 ### The presenter, per frame (`tools/present_bench.c`)
 
 The scaler alone, milliseconds a frame on this machine (old = the one-pass
-scaler before this track; "band" = 40 changed rows, a cursor moving;
-"same" = an unchanged frame). "gdi" is `SetDIBitsToDevice` into a memory DC
-of the picture's size, an estimate of the copy to the window (only changed
-rows are copied now).
+scaler before this track; "1-band" = 40 changed rows, a cursor moving;
+"2-band" = 20 rows at the top + 20 rows at the bottom, where a bounding box
+would convert and copy the whole frame; "same" = an unchanged frame). "gdi all"
+and "gdi 2bd" are `SetDIBitsToDevice` into a memory DC for the whole picture vs
+the two coalesced bands.
 
-| frame | picture | filter | old | new, all rows | new, band | new, same | gdi, all rows |
-|---|---|---|---|---|---|---|---|
-| 800x600 | 1440x1080 | sharp | 2.94 | 1.26 | 0.10 | 0.03 | 0.34 |
-| 800x600 | 1920x1440 | sharp | 5.38 | 2.02 | 0.16 | 0.03 | 0.83 |
-| 800x600 | 2880x2160 | sharp | 10.73 | 3.63 | 0.24 | 0.03 | 2.38 |
-| 1024x768 | 1920x1440 | sharp | 5.77 | 2.40 | 0.17 | 0.05 | 0.77 |
-| 2560x1440 | 2560x1440 | sharp | 3.41 | 1.11 | 0.24 | 0.21 | 1.32 |
-| 2560x1440 | 3840x2160 | sharp | 16.24 | 8.47 | 0.43 | 0.20 | 3.20 |
-| 2560x1440 | 3840x2160 | smooth | 23.73 | 16.00 | 0.84 | 0.40 | 3.25 |
+| frame | picture | filter | old | new, all | 1-band | 2-band | same | gdi all | gdi 2bd |
+|---|---|---|---|---|---|---|---|---|---|
+| 800x600 | 1440x1080 | sharp | 2.98 | 1.43 | 0.13 | 0.13 | 0.03 | 0.31 | 0.02 |
+| 800x600 | 1920x1440 | sharp | 5.13 | 2.12 | 0.17 | 0.16 | 0.03 | 0.78 | 0.02 |
+| 800x600 | 2880x2160 | sharp | 10.80 | 3.71 | 0.23 | 0.21 | 0.03 | 2.13 | 0.06 |
+| 1024x768 | 1920x1440 | sharp | 5.85 | 2.49 | 0.17 | 0.16 | 0.05 | 0.78 | 0.01 |
+| 2560x1440 | 2560x1440 | sharp | 3.63 | 1.02 | 0.27 | 0.27 | 0.25 | 1.05 | 0.01 |
+| 2560x1440 | 3840x2160 | sharp | 16.19 | 8.72 | 0.54 | 0.46 | 0.25 | 3.25 | 0.03 |
+| 2560x1440 | 3840x2160 | smooth | 23.68 | 11.72 | 0.52 | 0.48 | 0.20 | 3.09 | 0.03 |
+
+In paired headless A/B runs at 2560x1440 fullscreen (`SWGB_PAINT_HEADLESS=1`,
+`--profile`) against the bounding-box presenter:
+
+- **`sk1440`** (1v1 skirmish): `present_paint` fell from 18.7% to 10.0% of
+  active game-thread samples (-47%), 8->32-bit conversion fell 5.0x (2.76% to
+  0.56%), and `win32u.dll` GDI copies fell 48% (5.57% to 2.90%).
+- **`late1440`** (7 AIs): `present_paint` fell from 9.3% to 6.0% (-36%),
+  conversion fell 2.15x (3.44% to 1.60%), `win32u.dll` fell 35% (5.04% to
+  3.30%), and whole-frame CPU ms/frame improved 4.9% (ratio 0.951, 0.932-0.970).
+- **`late1440` with `--smooth`**: `present_paint` fell from 9.0% to 5.9%
+  (-34%), conversion fell 2.0x (3.36% to 1.68%), `win32u.dll` fell 29% (4.58%
+  to 3.23%), and whole-frame CPU ms/frame improved 7.3% (ratio 0.927,
+  0.877-0.976).
 
 In game 9 to 30 frames a second differ from the one before (the world steps
 20 times a second; the cursor, which the game draws itself, moves more
-often), so most shown frames cost a compare. `nearest` and `integer` are
-scaled by GDI (`StretchDIBits`), cheap at any size, and are also skipped when
-nothing changed.
+often), so most shown frames cost a compare. Scaled `nearest` and `integer` are
+drawn by GDI (`StretchDIBits`), cheap at any size, and skipped when nothing
+changed; at 1:1 they use banded `SetDIBitsToDevice`.
 
 ## Where the time goes now
 

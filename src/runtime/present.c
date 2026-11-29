@@ -158,36 +158,47 @@ static void paint_bars(HDC dc, const RECT* client, const RECT* pic) {
  * (DWM keeps every window's picture; a resize or a new mode draws it all). */
 void present_paint(HWND wnd, const uint8_t* bits, int w, int h, int pitch, int bpp, const PALETTEENTRY* pal) {
     RECT rc, r;
-    int y0, y1;
+    scaler_band_t bands[SCALER_MAX_BANDS];
+    int nbands = 0;
     if (!wnd || !GetClientRect(wnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return;
     present_layout(present_filter, rc.right, rc.bottom, w, h, &r);
     int dw = r.right - r.left, dh = r.bottom - r.top;
-    int gdi = present_filter == PRES_NEAREST || present_filter == PRES_INTEGER;   /* GDI scales these: cheap at any size */
+    /* GDI scales nearest/integer cheaply; 1:1 still goes through banded SetDIBitsToDevice. */
+    int gdi = (present_filter == PRES_NEAREST || present_filter == PRES_INTEGER) && (dw != w || dh != h);
     int bars = g_bars_dirty || memcmp(&g_bars_client, &rc, sizeof rc) || memcmp(&g_bars_rect, &r, sizeof r);
     int full = g_full || bars || GetTickCount() - g_full_at >= 1000;
-    if (present_d3d_ready(wnd)) {   /* present_d3d.c: the GPU scales; only changed rows are uploaded */
-        if (!scaler_run(&g_sc_win, bits, w, h, pitch, bpp, pal, w, h, present_filter, full, &y0, &y1)) return;
-        if (y0 >= y1 && !bars && !full) return;   /* the same picture */
-        if (present_d3d_draw(wnd, scaler_picture(&g_sc_win), w, h, y0, y1, rc.right, rc.bottom, &r, present_filter, full)) {
+    if (present_d3d_ready(wnd)) {   /* present_d3d.c: the GPU scales; only changed bands are uploaded */
+        if (!scaler_run(&g_sc_win, bits, w, h, pitch, bpp, pal, w, h, present_filter, full,
+                        bands, SCALER_MAX_BANDS, &nbands))
+            return;
+        if (!nbands && !bars && !full) return;   /* the same picture */
+        if (present_d3d_draw(wnd, scaler_picture(&g_sc_win), w, h, bands, nbands, rc.right, rc.bottom, &r,
+                             present_filter, full)) {
             if (full) { g_full = 0; g_full_at = GetTickCount(); }
             g_bars_client = rc; g_bars_rect = r; g_bars_dirty = 0;
             return;
         }
         g_full = g_bars_dirty = full = bars = 1;   /* GDI from here: all of it */
     }
-    if (!scaler_run(&g_sc_win, bits, w, h, pitch, bpp, pal, gdi ? w : dw, gdi ? h : dh, present_filter, full, &y0, &y1))
+    if (!scaler_run(&g_sc_win, bits, w, h, pitch, bpp, pal, gdi ? w : dw, gdi ? h : dh, present_filter, full,
+                    bands, SCALER_MAX_BANDS, &nbands))
         return;
     if (full) { g_full = 0; g_full_at = GetTickCount(); }
-    if (y0 >= y1 && !bars) return;   /* the same picture */
+    if (!nbands && !bars) return;   /* the same picture */
     HDC dc = GetDC(wnd);
     paint_bars(dc, &rc, &r);
     const uint32_t* pic = scaler_picture(&g_sc_win);
-    if (y0 < y1 && gdi) {
+    if (nbands && gdi) {
         SetStretchBltMode(dc, COLORONCOLOR);
         StretchDIBits(dc, r.left, r.top, dw, dh, 0, 0, w, h, pic, bmi32(w, h), DIB_RGB_COLORS, SRCCOPY);
-    } else if (y0 < y1)
-        SetDIBitsToDevice(dc, r.left, r.top + y0, dw, y1 - y0, 0, 0, 0, y1 - y0, pic + (size_t)y0 * dw,
-                          bmi32(dw, y1 - y0), DIB_RGB_COLORS);
+    } else if (nbands) {
+        for (int i = 0; i < nbands; i++) {
+            int y0 = bands[i].y0, y1 = bands[i].y1;
+            if (y0 < y1)
+                SetDIBitsToDevice(dc, r.left, r.top + y0, dw, y1 - y0, 0, 0, 0, y1 - y0, pic + (size_t)y0 * dw,
+                                  bmi32(dw, y1 - y0), DIB_RGB_COLORS);
+        }
+    }
     ReleaseDC(wnd, dc);
 }
 
@@ -205,12 +216,11 @@ int present_wshot_pending(void) { return g_wshot_due != 0; }
 void present_wshot_write(HWND wnd, const uint8_t* bits, int w, int h, int pitch, int bpp, const PALETTEENTRY* pal) {
     RECT rc, r;
     InterlockedExchange(&g_wshot_due, 0);
-    int y0, y1;
     if (!wnd || !GetClientRect(wnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return;
     present_layout(present_filter, rc.right, rc.bottom, w, h, &r);
     int dw = r.right - r.left, dh = r.bottom - r.top, cw = rc.right, ch = rc.bottom;
     /* the same scaler for every filter: the shot is what the code computes */
-    if (!scaler_run(&g_sc_shot, bits, w, h, pitch, bpp, pal, dw, dh, present_filter, 1, &y0, &y1)) return;
+    if (!scaler_run(&g_sc_shot, bits, w, h, pitch, bpp, pal, dw, dh, present_filter, 1, NULL, 0, NULL)) return;
     const uint32_t* g_img = scaler_picture(&g_sc_shot);
     uint32_t* win = (uint32_t*)calloc((size_t)cw * ch, 4);
     FILE* f = fopen(g_wshot_path, "wb");

@@ -90,6 +90,14 @@ versions follow [SemVer](https://semver.org/).
   `tools/compile_hosts.sh`: every object of `swgbrecomp` and
   `swgbrecomp_cc`, no lift), so a broken host source fails a check.
 ### Changed
+- Presenter (`scaler.c`, `present.c`, `present_d3d.c`): convert and scale only
+  changed rows inside the row-diff loop instead of the full `[y0, y1)` bounding
+  box, and upload up to 16 coalesced dirty vertical bands (`SCALER_BAND_GAP` =
+  16 rows) in both GDI (`SetDIBitsToDevice`) and Direct3D 11
+  (`UpdateSubresource`). Cuts `present_paint` by 34-47% (conversion 2.0-5.0x,
+  GDI copy 29-48%) at 2560x1440 and lowers late-game `--smooth` ms/frame by
+  7.3%; `tools/present_bench.c` checks bit-exact banded uploads across all four
+  filters including two distant bands, tap boundaries, coalescing and overflow.
 - Shared platform-neutral host code across Windows (`src/runtime`) and native
   Linux/macOS (`src/linux`): `keyscript.c` (window places, script runner and
   `--keys-live`), `profile_core.c` (`--profile` scan, sample table, file
