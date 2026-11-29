@@ -314,9 +314,11 @@ the zlib callbacks). `tools/x1_addrs.py` finds a base address in x1 (below);
 it found every one of these.
 
 The lift: 21,069 functions (the base game: 20,820), 0 stubs, 0 lift errors,
-182 with no terminator, 5.5M lines of C in 74 balanced files (base game:
-72 files via `run_lift.py --max-lines 75000 --solo-lines 15000`, lifted in
-parallel with `--jobs`). The catalog: 21,057 entries, 95.3% of the code range.
+2 with no terminator (base: 1), 1.40M lines of C in 18 balanced files (base
+game: 1.39M lines in 18 files via shared-body alias deduplication, cross-block
+flag propagation / dead-flag elimination, static jump-table resolution, and
+`run_lift.py --max-lines 75000 --solo-lines 15000`, lifted in parallel with
+`--jobs`). The catalog: 21,057 entries, 95.3% of the code range.
 
 ### The host
 
