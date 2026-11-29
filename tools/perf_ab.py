@@ -111,6 +111,7 @@ SCENARIOS = {   # name: (script, host switches, Screen Size: 800, or 1280 for th
     'late': (loaded, [], 800),
     'late-off': (loaded, ['--fps', 'off'], 800),
     'late1440': (loaded, WIDE, 1280),
+    'late1440-off': (loaded, WIDE + ['--fps', 'off'], 1280),
 }
 
 

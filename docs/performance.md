@@ -307,6 +307,57 @@ call. The functional gate on the `/O2` build (both hosts):
 `test.py --level functional --cc`, 35 passed, 0 flaky, 0 failed (17.9 min);
 its frame-rate check at `--fps 60`: 6% and 5% of a core.
 
+## Inline `recomp_cond` fast paths and MSVC tail calls (2026-11-28)
+
+Even with the whole lift at `/O2`, `recomp_cond (gen)` remained the single
+largest CPU hotspot (~25–26% of all game-thread samples in `sk1440`,
+`late1440`, and `late1440-off`). `pcrecomp`'s `recomp_cond` / `recomp_cond_cf`
+was an 83-line helper with three switches that computed all five flags
+(including `recomp_parity8()`) before testing `cc`, so MSVC `/O2` refused to
+inline it into large lifted functions. 99.3% of the 70,220 `recomp_cond`
+calls in SWGB sit inside indirect-jump (`_ljump`) functions where every
+instruction has a label.
+
+In `pcrecomp` (pinned at `bf4a7a1` in `tools/pcrecomp_pin.sh`):
+
+- **Per-condition inline fast paths (`recomp_types.h`, `lift32.py`):** split
+  rare kinds (`FK_EFLAGS`, `FK_FCOM`, `FK_BT`) and rare conditions (`CC_O`,
+  `CC_NO`, `CC_P`, `CC_NP`) into a cold out-of-line `recomp_cond_slow()`,
+  compute `recomp_parity8()` only for `CC_P`/`CC_NP`, pack the hot `FK_*`
+  kinds into contiguous ranges, and emit tiny per-condition helpers
+  (`recomp_cond_e`, `recomp_cond_ne`, ..., `recomp_cond_b_cf`, ...) that
+  compute only the 1–2 flags `cc` reads. Compile times on the hot files stay
+  modest (`recomp_0051.c` 12.4 s, `recomp_0040.c` 42.5 s at `/O2`).
+- **MSVC sibling tail calls (`recomp_types.h`, `generate.py`):** changed the
+  non-`musttail` `RECOMP_TAIL_CALL(fn)` fallback to `do { (fn)(); return; } while (0)`
+  (and added `RECOMP_ITAIL_EH` to pop `_ehf` before tail-jumping in the 13
+  EH-framed functions). Previously, trailing `RECOMP_REGS_IN()` /
+  `RECOMP_REGS_OUT()` after `(fn)()` defeated MSVC sibling tail-call
+  elimination (`call ecx` instead of `jmp ecx`), causing `THIS_COD` sprite
+  draw chains to recurse deep on the host stack; with larger inlined frames
+  that recursion overflowed into guest `.data` (`0x007A2044`). With the fix,
+  both `sub_006463D8` and `sub_0064F3C0` emit `jmp ecx` (`O(1)` stack).
+
+**The game** (`tools/perf_ab.py --pairs --runs 3 --profile --scenario sk1440,late1440,late1440-off`,
+`old` = integration `/O2` at `e70a0ab`, `new` = `/O2` at `bf4a7a1`, 0 bad runs):
+
+| Scenario | build | CPU % of a core | frames drawn/s | shown/s | CPU ms a frame | `new` / `old` |
+|---|---|---|---|---|---|---|
+| Skirmish 2560x1440 (`sk1440`) | `old` | 61 (56-62) | 186 (186-186) | 169.5 (167-171) | 3.25 (3.033-3.375) | |
+| | `new` | **42 (41-44)** | 185 (185-185) | 165 (164-170) | **2.24 (2.214-2.336)** | **0.692 (0.681-0.738)** |
+| Late game 2560x1440 (`late1440`) | `old` | 80 (80-81) | 120 (119-124) | 115 (113-115) | 6.65 (6.579-6.710) | |
+| | `new` | **64 (64-64)** | **139 (139-142)** | **121 (119-121.5)** | **4.67 (4.627-4.815)** | **0.709 (0.696-0.718)** |
+| Late game 2560x1440 `--fps off` (`late1440-off`) | `old` | 98 (98-100) | 179 (174-195) | 122 (120-128) | 5.52 (5.173-5.866) | |
+| | `new` | 98 (98-100) | **318 (309-327)** | **132 (132-134)** | **3.36 (3.237-3.523)** | **0.609 (0.552-0.681)** |
+
+**Profile sample share** (mode 4, `--profile`):
+
+- `sk1440`: `recomp_cond` fell from **26.28%** (13,823 samples) to **~1.2%** (`recomp_cond_l` 1.19%); total `lifted helper` **26.58% -> 2.73%**.
+- `late1440`: `recomp_cond` fell from **25.63%** (14,566 samples) to **~1.7%** (`recomp_cond_l` 0.75%, `recomp_cond_ne` 0.49%, `recomp_cond_be_cf` 0.48%); total `lifted helper` **28.64% -> 5.74%**.
+- `late1440-off`: `recomp_cond` fell from **26.32%** (17,399 samples) to **~1.4%** (`recomp_cond_l` 1.37%); total `lifted helper` **28.69% -> 5.03%**.
+
+**Correctness.** 15-minute mixed-build LAN determinism check (`mp_pair.py --minutes 15 --activity busy`, A on `old` integration, B on `new` build, `SWGB_MP_ANY_BUILD=1`): **PASS**, 206 shared sync records across 103 turns checked, 0 differences, 0 faults. Full functional gate (`test.py --level functional --cc --retry 1`): **61 passed, 0 flaky, 0 failed, 0 errors, 0 skipped**.
+
 ## The GPU: `--present d3d11`
 
 Only the last step can move to the GPU: the game draws everything itself
@@ -381,7 +432,7 @@ command; "OK" when the pictures match the old scaler's).
 Two builds against each other (compiler flags, a pcrecomp change):
 
 ```
-py -3 tools\perf_ab.py --build O1=DIR --build O2=DIR [--scenario menus,sk800,sk800-off,sk1440,sk1440-off,late,late-off,late1440]
+py -3 tools\perf_ab.py --build O1=DIR --build O2=DIR [--scenario menus,sk800,sk800-off,sk1440,sk1440-off,late,late-off,late1440,late1440-off]
                        [--runs N] [--pairs] [--profile] [--save late.gax] [--cc] [--out DIR]
 py -3 tools\perf_ab.py --build O1=DIR --make-save 16 --out DIR      # the late game's save
 ```

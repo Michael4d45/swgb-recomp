@@ -120,6 +120,13 @@ versions follow [SemVer](https://semver.org/).
   1.02 GB), lifting `/O2` thread utilization from 17.5% to 96.4% without a
   single-file tail stall, and speeding up the base lift 3.4x (77.2 s to
   22.7 s).
+- Bumped `pcrecomp` pin (`tools/pcrecomp_pin.sh`, `1c4bc34`) to split
+  `recomp_cond` into inline per-condition fast paths with an out-of-line
+  `recomp_cond_slow()` fallback and fix MSVC sibling tail-call elimination in
+  `RECOMP_TAIL_CALL` (`RECOMP_ITAIL_EH` for EH-framed functions), cutting
+  `recomp_cond` from ~26% of game-thread samples to <2%, reducing 2560x1440
+  CPU ms/frame by 29–39% (`late1440-off` 179 -> 318 drawn fps), and adding
+  `late1440-off` to `tools/perf_ab.py` ([docs/performance.md](docs/performance.md)).
 - Shared platform-neutral host code across Windows (`src/runtime`) and native
   Linux/macOS (`src/linux`): `keyscript.c` (window places, script runner and
   `--keys-live`), `profile_core.c` (`--profile` scan, sample table, file
