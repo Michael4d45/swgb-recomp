@@ -147,10 +147,15 @@ if(_swgb_gl)
   if(_swgb_pgo STREQUAL "GEN")
     target_link_options(swgb PRIVATE /INCREMENTAL:NO /LTCG "/GENPROFILE:PGD=${_swgb_pgd}")
     get_filename_component(_swgb_cl_dir "${CMAKE_C_COMPILER}" DIRECTORY)
-    if(EXISTS "${_swgb_cl_dir}/pgort140.dll")
+    get_filename_component(_swgb_bin_dir "${_swgb_cl_dir}/../.." ABSOLUTE)
+    set(_swgb_pgort "${_swgb_bin_dir}/Hostx86/x86/pgort140.dll")
+    if(NOT EXISTS "${_swgb_pgort}")
+      set(_swgb_pgort "${_swgb_cl_dir}/pgort140.dll")
+    endif()
+    if(EXISTS "${_swgb_pgort}")
       add_custom_command(TARGET swgb POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_swgb_cl_dir}/pgort140.dll" "$<TARGET_FILE_DIR:swgb>/pgort140.dll"
-        COMMENT "Copying pgort140.dll beside swgbrecomp.exe for PGO instrumentation")
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_swgb_pgort}" "$<TARGET_FILE_DIR:swgb>/pgort140.dll"
+        COMMENT "Copying 32-bit pgort140.dll beside swgbrecomp.exe for PGO instrumentation")
     endif()
   elseif(_swgb_pgo STREQUAL "USE")
     target_link_options(swgb PRIVATE /INCREMENTAL:NO /LTCG "/USEPROFILE:PGD=${_swgb_pgd}")
