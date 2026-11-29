@@ -285,6 +285,41 @@ def modes(text):
     return [(int(x), int(y)) for x, y in re.findall(r'SetDisplayMode\((\d+)(?:, |x)(\d+)', text)]
 
 
+LOAD_TRIGGER = 'LoqMaps.dat'
+LOAD_SETTLE = 5
+
+
+def _is_on(step):
+    what = step if isinstance(step, str) else step[1]
+    return isinstance(what, str) and what.startswith('on:')
+
+
+def ordered_steps(steps):
+    """Sort timed steps by timestamp within each on:NAME segment (on:NAME resets t=0)."""
+    out, seg = [], []
+    for st in steps:
+        if _is_on(st):
+            out.extend(sorted(seg, key=lambda item: item[0]))
+            seg = []
+            out.append((0, st) if isinstance(st, str) else st)
+        else:
+            seg.append(st)
+    out.extend(sorted(seg, key=lambda item: item[0]))
+    return out
+
+
+def format_steps(steps):
+    """Format ordered steps into --keys lines (bare on:NAME, timed t:what)."""
+    lines = []
+    for st in ordered_steps(steps):
+        if isinstance(st, str):
+            lines.append(st)
+        else:
+            t, what = st
+            lines.append(what if isinstance(what, str) and what.startswith('on:') else '%g:%s' % (t, what))
+    return '\n'.join(lines)
+
+
 class Script:
     """A --keys script: (seconds, step) pairs, written in time order. A click moves the cursor
     to its place itself."""
@@ -306,11 +341,45 @@ class Script:
         self.at(t, 'shot=' + path)
         return path
 
+    def on(self, name=LOAD_TRIGGER):
+        """Wait for NAME to open, then reset subsequent step timestamps to count from it."""
+        self.at(0, 'on:' + name)
+        return LOAD_SETTLE
+
+    def stop(self, t):
+        """End the host cleanly at T (exit 4 via finish_watchdog)."""
+        self.at(t, 'stop')
+
+    def loads(self):
+        return sum(1 for item in self.steps if _is_on(item))
+
+    def pre_load(self):
+        cur = 0
+        for item in self.steps:
+            if _is_on(item):
+                break
+            if isinstance(item, (tuple, list)):
+                cur = max(cur, item[0])
+        return cur
+
+    def ordered(self):
+        return ordered_steps(self.steps)
+
     def end(self):
-        return max((t for t, _ in self.steps), default=0)
+        total, cur = 0, 0
+        for item in self.steps:
+            if _is_on(item):
+                total += cur
+                cur = 0
+            elif isinstance(item, (tuple, list)):
+                cur = max(cur, item[0])
+        return total + cur
+
+    def budget(self, per_load=90, margin=30):
+        return int(self.end() + self.loads() * per_load + margin) + 1
 
     def text(self):
-        return '\n'.join('%g:%s' % st for st in sorted(self.steps, key=lambda st: st[0]))
+        return format_steps(self.steps)
 
     def write(self, path):
         with open(path, 'w', newline='\n') as f:

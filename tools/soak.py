@@ -298,7 +298,7 @@ def plan_play(s, lay, rnd, out, args, mode, seed, t0):
             s.at(start - 30 + 10 * k, 'esc')
     else:
         t, what = setup_skirmish(s, lay, rnd, t0, args.my_civ, args.civs)
-        start = t + 80                   # the map loads
+        start = s.on()                   # the map loads
     end = args.minutes * 60 + start
     s.shot(start, os.path.join(out, 'shot_start.bmp'))
     t = start + 2
@@ -330,7 +330,7 @@ def plan_defeat(s, lay, rnd, out, args, game, seed, t0):
     """Alone against two Hardest computers on one team, a Tiny map, and no defence: the
     computers win. The run goes on for --minutes; the log says when (lost.mp3)."""
     t, what = setup_fixed(s, lay, t0, out, others=2, size=0, diff=4, teams=[0, 1, 1])
-    start = t + 80
+    start = s.on()
     s.shot(start, os.path.join(out, 'shot_start.bmp'))
     if args.speed == 'fast':
         fast_speed(s, lay, start + 2)
@@ -348,7 +348,7 @@ def plan_allied(s, lay, rnd, out, args, game, seed, t0):
     n = args.allies
     size = min(4, max(2, (n + 2 + 1) // 2))            # Medium .. Large: the allies close in sooner
     t, what = setup_fixed(s, lay, t0, out, others=n + 1, size=size, diff=4, teams=[1] * (n + 1) + [2])
-    start = t + 80
+    start = s.on()
     s.shot(start, os.path.join(out, 'shot_start.bmp'))
     t = fast_speed(s, lay, start + 2) if args.speed == 'fast' else start + 2
     end = start + args.minutes * 60
@@ -362,7 +362,7 @@ def plan_victory(s, lay, rnd, out, args, game, seed, t0):
     score screen's tabs, Main Menu, and the save loaded from Single Player -> Saved Game
     and played for --after minutes."""
     t, what = setup_skirmish(s, lay, rnd, t0, args.my_civ, args.civs)
-    start = t + 80
+    start = s.on()
     s.shot(start, os.path.join(out, 'shot_start.bmp'))
     t = fast_speed(s, lay, start + 2) if args.speed == 'fast' else start + 2
     won = start + args.minutes * 60
@@ -382,7 +382,7 @@ def plan_victory(s, lay, rnd, out, args, game, seed, t0):
     s.click(t + 35, (screens.SAVED_X, screens.SAVED_ROW0 + screens.SAVED_STEP * row))
     s.shot(t + 37, os.path.join(out, 'shot_saved_list.bmp'))
     s.click(t + 38, screens.SAVED_OK)
-    loaded = t + 110
+    loaded = s.on()
     s.shot(loaded, os.path.join(out, 'shot_loaded.bmp'))
     end = loaded + args.after * 60
     habits(s, lay, rnd, loaded + 2, end - 5)
@@ -478,8 +478,9 @@ def ingame_load(s, lay, t, row, out, tag='loaded'):
     s.shot(t + 12, os.path.join(out, 'shot_load_list.bmp'))
     s.click(t + 13, (x, round(row0 + step * row)))
     s.click(t + 15, ok)
-    s.shot(t + 80, os.path.join(out, 'shot_%s.bmp' % tag))
-    return t + 82
+    loaded = s.on()
+    s.shot(loaded, os.path.join(out, 'shot_%s.bmp' % tag))
+    return loaded + 2
 
 
 def plan_ingame_load(s, lay, rnd, out, args, game, seed, t0):
@@ -503,7 +504,7 @@ def plan_ingame_load(s, lay, rnd, out, args, game, seed, t0):
         # the Load (a defeat at 11 minutes), and the monkey then clicked the main menu's Exit.
         t, what = setup_fixed(s, lay, t0, out, others=rnd.randint(1, 3), size=2, diff=0,
                               loc=rnd.randrange(len(screens.LOCATIONS)))
-        start = t + 80
+        start = s.on()
     s.shot(start, os.path.join(out, 'shot_start.bmp'))
     t = fast_speed(s, lay, start + 2) if args.speed == 'fast' else start + 2
     end = start + args.minutes * 60
@@ -528,7 +529,7 @@ def plan_load(s, lay, rnd, out, args, game, seed, t0):
     s.click(t0 + 25, (screens.SAVED_X, screens.SAVED_ROW0 + screens.SAVED_STEP * args.row))
     s.shot(t0 + 27, os.path.join(out, 'shot_saved_list.bmp'))
     s.click(t0 + 28, screens.SAVED_OK)
-    start = t0 + 100
+    start = s.on()
     s.shot(start, os.path.join(out, 'shot_loaded.bmp'))
     end = start + args.minutes * 60
     monkey(s, lay, rnd, start + 2, end - 5, out)
@@ -589,7 +590,7 @@ def plan_fight(s, lay, rnd, out, args, game, seed, t0):
     # (`forceexplore` shows the terrain, but the fog still hides what nobody of ours sees).
     t, what = setup_fixed(s, lay, t0, out, others=n + 1, size=4, diff=0, teams=[1] * (n + 1) + [2],
                           loc=screens.LOCATIONS.index('Savannah'), reveal=2)
-    start = t + 80
+    start = s.on()
     s.shot(start, os.path.join(out, 'shot_start.bmp'))
     t = fast_speed(s, lay, start + 2) if args.speed == 'fast' else start + 2
     t = wave(s, t, 1, out, args.ewoks)
@@ -635,7 +636,14 @@ def fight_control(args, lay, out, log, live, proc, t_launch, what):
 
     rgb = PLAYER_RGB[what['enemy_player']]
     pts = sweep_points(lay)
-    while time.time() - t_launch < what['live_from'] and proc.poll() is None:
+    load_at = None
+    while proc.poll() is None:
+        if load_at is None and os.path.exists(log):
+            text = open(log, encoding='utf-8', errors='replace').read()
+            if '[keys] %s opened' % runner.LOAD_TRIGGER in text:
+                load_at = time.time()
+        if load_at is not None and time.time() - load_at >= what['live_from']:
+            break
         time.sleep(1)
     groups, last_wave, k, aims = 1, time.time(), 0, []
     while proc.poll() is None and not ended():
@@ -755,9 +763,10 @@ def run_one(args, lay, i, mode, seed, out_root, game):
     else:
         end, what = plan_play(s, lay, rnd, out, args, mode, seed, t0)
     s.shot(end - 2, os.path.join(out, 'shot_end.bmp'))
+    s.stop(end + 1)
     keys = s.write(os.path.join(out, 'keys.txt'))
     log = os.path.join(out, 'run.log')
-    cmd = runner.host_cmd(args.run, args.exe, game, end + 5, keys, '--files', *args.extra.split())
+    cmd = runner.host_cmd(args.run, args.exe, game, s.budget(), keys, '--files', *args.extra.split())
     live = os.path.join(out, 'live.txt')
     if mode in ('fight', 'missions', 'chain'):
         open(live, 'w').close()

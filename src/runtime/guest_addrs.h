@@ -24,6 +24,10 @@
 #define G_GAME_WORLD        0x420         /* the world, while a game exists */
 #define G_GAME_SCREEN       0x17B4        /* the game screen; the pointer outlives a game */
 
+/* ---- TRIBE_Screen_MP_Setup (single/multi setup screen), both exes ---- */
+#define G_SETUP_WAIT_STING  0x7E8         /* 1 skips the launch audio sting in action() */
+#define G_SETUP_START_BTN   0xACC         /* Start Game button widget pointer */
+
 #ifdef SWGB_CC
 /* ---- battlegrounds_x1.exe (Clone Campaigns, 2002-05-29) ---- */
 #define G_GAME              0x006A3684u   /* the game object pointer */
@@ -78,6 +82,8 @@
 #define G_WORLD_STEP_T        0x20          /* the world update's step, 0x0061E946 */
 #define G_MAP_HALF_W          0xBF40        /* new_location (0x0054F820) matches the base byte for byte */
 #define G_MAP_HALF_H          0xBF3E
+#define G_SETUP_ACTION_VA     0x005179F0u   /* TRIBE_Screen_MP_Setup::action */
+#define G_SETUP_ACTION        sub_005179F0
 #else
 /* ---- Battlegrounds.exe v1.1 (2001-11-28) ---- */
 #define G_GAME              0x006A0FD4u
@@ -132,4 +138,6 @@
 #define G_WORLD_STEP_T        0x20          /* timeGetTime of the world's last step */
 #define G_MAP_HALF_W          0xBF40        /* a tile's half width and half height, pixels */
 #define G_MAP_HALF_H          0xBF3E
+#define G_SETUP_ACTION_VA     0x00516260u   /* TRIBE_Screen_MP_Setup::action */
+#define G_SETUP_ACTION        sub_00516260
 #endif

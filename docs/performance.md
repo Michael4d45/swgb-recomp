@@ -320,6 +320,7 @@ Also: `--fps-log` (frames drawn, changed and steps a second, CPU) and
 [framerate.md](framerate.md) and [building.md](building.md);
 `SWGB_PAINT_HEADLESS=1` to include the presenter in a headless run;
 `SWGB_NO_RESOLVE_CACHE=1` and `--fps off` for the old behaviour;
+`--fast-start` to skip the ~7 s single-player skirmish launch audio sting;
 `--present d3d11` for the Direct3D presenter;
 `tools/present_bench.c` for the scaler (its first lines have the `cl`
 command; "OK" when the pictures match the old scaler's).
@@ -333,9 +334,11 @@ py -3 tools\perf_ab.py --build O1=DIR --make-save 16 --out DIR      # the late g
 ```
 
 The same scripted headless games (`SWGB_PAINT_HEADLESS=1`, `--fps-log
---present-log`) for each build, in turn or (`--pairs`) at once, each in a
+--present-log`) wait on `on:LoqMaps.dat` and exit cleanly on `stop`, slicing
+metrics relative to `first_mode4` for each build, in turn or (`--pairs`) at once, each in a
 game folder of its own; every game sets its Screen Size in Options first
-(the 1440 scenarios pick the third, `--res 2560x1440 --fullscreen`): a folder
+(the 1440 scenarios pick the third, `--res 2560x1440 --fullscreen`, and `--make-save`
+forces `800x600` with 5v3 teams): a folder
 remembers it. `report.md` and `summary.json` in `--out`: per scenario and
 build the median and range of CPU, frames drawn, shown and changed a second,
 steps a second and CPU ms a frame, and each build's ratio to the first, round

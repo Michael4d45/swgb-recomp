@@ -6,6 +6,14 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `--fast-start`: opt-in host flag (`src/runtime/faststart.c`) skipping the
+  ~7 s single-player skirmish launch audio sting on Windows and Linux (base
+  and Clone Campaigns).
+- Event-driven load waits (`on:LoqMaps.dat`) and clean `stop` keyscript
+  termination across `tools/swgb/runner.py`, `tools/test.py`,
+  `tools/present_check.py`, `tools/res_check.py`, `tools/soak.py`, and
+  `tools/perf_ab.py`, plus `800x600` setup and 5v3 teams in
+  `tools/perf_ab.py --make-save`.
 - `--fps N`: the in-game frame rate, the host waiting between frames
   (9% of a core at 60 against 98%); game speed unchanged from 10 up.
 - `--fps-log`: frames, changed frames, world steps and the game clock a

@@ -75,9 +75,9 @@ class Screens(unittest.TestCase):
         for dd in (screens.DD_OTHERS, screens.DD_DIFFICULTY):
             self.assertIn('click:%d:%d' % dd[0], clicks[:i_start])
             self.assertIn('click:%d:%d' % dd[1], clicks[:i_start])
-        t_start, w_start = s.steps[-1]
-        self.assertEqual(w_start, 'click:%d:%d' % screens.SETUP_START)
-        self.assertEqual(end, t_start + present_check.LOAD)
+        self.assertEqual(s.steps[-2][1], 'click:%d:%d' % screens.SETUP_START)
+        self.assertEqual(s.steps[-1][1], 'on:' + swgb_runner.LOAD_TRIGGER)
+        self.assertEqual(end, present_check.POST_LOAD)
 
     def test_hud_inside_the_screen_and_its_panels(self):
         # every HUD place is on the interface band under the map, the minimap's centre in its panel
@@ -920,9 +920,12 @@ class Runner(unittest.TestCase):
     def test_skirmish_and_civ_steps_pick_800(self):
         for steps, _ in (runner.skirmish_steps('base', 'o'),
                          runner.civ_skirmish('base', 'Galactic Empire', ['Gungans'], 'o', 2, 's')):
-            clicks = [w for _, w in sorted(steps) if w.startswith('click:')]
+            ordered = swgb_runner.ordered_steps(steps)
+            clicks = [w for _, w in ordered if w.startswith('click:')]
             self.assertLess(clicks.index('click:%d:%d' % screens.SCREEN_RADIO[800]),
                             clicks.index('click:%d:%d' % screens.MAIN_SINGLE))
+            self.assertIn((0, 'on:' + swgb_runner.LOAD_TRIGGER), ordered)
+            self.assertEqual(ordered[-1][1], 'stop')
 
 
 class PerfAB(unittest.TestCase):
@@ -955,14 +958,53 @@ class PerfAB(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             for name, (plan, extra, size) in perf_ab.SCENARIOS.items():
                 s, t0, t1 = plan('base', d, size)
-                clicks = [w for _, w in sorted(s.steps) if w.startswith('click')]
+                ordered = s.ordered()
+                clicks = [w for _, w in ordered if w.startswith('click')]
                 self.assertLess(t0, t1, name)
+                self.assertEqual(ordered[-1][1], 'stop', name)
                 if size is None:
                     continue
                 # a game folder remembers Screen Size: each game picks its own before Single Player
                 self.assertEqual(clicks[:3], ['click:%d:%d' % xy for xy in (
                     screens.MAIN_OPTIONS, screens.SCREEN_RADIO[size], screens.MAIN_SINGLE)], name)
                 self.assertEqual(size == 1280, '--res' in extra, name)
+
+    def test_ordered_steps_and_format_preserve_on_segments(self):
+        s = swgb_runner.Script()
+        s.at(12, 'shot=menu.bmp')
+        s.click(20, (10, 20))
+        t = s.on()
+        s.shot(t, 'map.bmp')
+        s.at(t - 1, 'esc')
+        s.stop(t + 1)
+        self.assertEqual(s.text().splitlines(), [
+            '12:shot=menu.bmp',
+            '20:click:10:20',
+            'on:LoqMaps.dat',
+            '4:esc',
+            '5:shot=map.bmp',
+            '6:stop',
+        ])
+        self.assertEqual(s.loads(), 1)
+        self.assertEqual(s.pre_load(), 20)
+        self.assertEqual(s.end(), 26)
+        self.assertEqual(s.budget(per_load=90, margin=30), 147)
+
+    def test_perf_ab_first_mode4_and_make_save_script(self):
+        log = '[fps]   5.0s mode 2 cpu 10%\n[fps]  51.4s mode 4 cpu 45%\n[fps]  52.4s mode 4 cpu 40%\n'
+        self.assertEqual(perf_ab.first_mode4(log), 51.4)
+        self.assertIsNone(perf_ab.first_mode4('[fps]   5.0s mode 2 cpu 10%\n'))
+        with tempfile.TemporaryDirectory() as d:
+            s, what, start, end = perf_ab.make_save_script('base', 2, d)
+            ordered = s.ordered()
+            clicks = [w for _, w in ordered if w.startswith('click')]
+            self.assertEqual(clicks[:3], ['click:%d:%d' % xy for xy in (
+                screens.MAIN_OPTIONS, screens.SCREEN_RADIO[800], screens.MAIN_SINGLE)])
+            self.assertEqual(what['teams'], [1, 1, 1, 1, 1, 2, 2, 2])
+            self.assertIn((0, 'on:' + swgb_runner.LOAD_TRIGGER), ordered)
+            self.assertEqual(ordered[-1][1], 'stop')
+            self.assertEqual(start, swgb_runner.LOAD_SETTLE)
+            self.assertEqual(end, start + 120)
 
     def test_mp_sync_compare(self):
         rec = lambda p, turn, ck: (0, (p, 1000 * turn, turn, 1000 * turn, ck, 7, 0, 5, 9))   # noqa: E731

@@ -12,7 +12,7 @@
 /* One step. at: ms from the start (or from the last on:NAME). click: 1 left, 2 right,
  * 3 left down, 4 left up. alt: 1 Alt+, 2 Ctrl+, 3 Shift+. win: X:Y are window places
  * (xs, ys: "R-3", "PL+60", "120"). */
-typedef struct { unsigned long at; int vk, x, y, click, move, alt, win, size, wshot, setcursor; char xs[24], ys[24], on[64], shot[KEYSCRIPT_PATH]; } step_t;
+typedef struct { unsigned long at; int vk, x, y, click, move, alt, win, size, wshot, setcursor, stop; char xs[24], ys[24], on[64], shot[KEYSCRIPT_PATH]; } step_t;
 
 /* Windows' virtual-key codes, by value, so the grammar builds where windows.h does not exist. */
 #define KS_VK_BACK 0x08
@@ -54,6 +54,7 @@ typedef void (*keys_run_fn)(step_t* st);
 /* --keys' n steps on a thread of their own, each at its time, an on:NAME
  * waiting for that file; and --keys-live FILE's (live_file NULL or "": none)
  * on another, run as they are appended. */
+unsigned long keys_elapsed_ms(void);
 void keys_start(step_t* steps, int n, const char* live_file, keys_run_fn run);
 
 /* The game opened a file (the hosts' CreateFileA and OpenFile): an on:NAME

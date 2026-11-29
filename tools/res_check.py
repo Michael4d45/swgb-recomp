@@ -62,7 +62,6 @@ from swgb import runner, screens  # noqa: E402
 from swgb.screens import fit  # noqa: E402
 
 SAFE = (400, 300)   # inside every screen size, away from its edges (edge scrolling)
-LOAD = 47           # seconds from Start Game to the map
 
 
 class Shots(runner.Script):
@@ -236,9 +235,10 @@ def run_size(a):
     w, h = lay.w, lay.h
     sc = Shots(a.out)
     if a.no_options:
-        t = screens.to_skirmish(sc, lay, 20) + LOAD
+        screens.to_skirmish(sc, lay, 20)
     else:
-        t = screens.to_skirmish(sc, lay, 13, size) + LOAD
+        screens.to_skirmish(sc, lay, 13, size)
+    t = sc.on()
     sc.snap(t, 'a_start')
     t += 2
     sc.click(t + 1, lay.command_center)
@@ -254,7 +254,8 @@ def run_size(a):
     sc.click(t + 2, (mx - reach // 2, my))
     sc.snap(t + 5, 'g_minimap')
     t = quit_to_menus(sc, lay, t + 7)
-    rc, text = run_game(a, sc, a.watchdog)
+    sc.stop(t + 1)
+    rc, text = run_game(a, sc, max(a.watchdog, sc.budget()))
     modes = runner.modes(text)
     print("SetDisplayMode calls:", ", ".join("%dx%d" % m for m in modes) or "none")
     for m in re.findall(r"\[shot\] .*", text):
@@ -272,7 +273,8 @@ def run_ingame(a):
     order = [(1024, (1024, 768)), (1280, third), (800, (800, 600))]
     sc = Shots(a.out)
     lay = screens.layout(a.kind, 800)
-    t = screens.to_skirmish(sc, lay, 13, 800) + LOAD
+    screens.to_skirmish(sc, lay, 13, 800)
+    t = sc.on()
     sc.snap(t, 'a_start')
     shots = []
     for k, (radio, size) in enumerate(order, 1):
@@ -294,8 +296,9 @@ def run_ingame(a):
         shots.append((name, size))
         t += 9
     t = quit_to_menus(sc, lay, t)
+    sc.stop(t + 1)
     extra = ['--res', '%dx%d' % wide] if wide else []
-    rc, text = run_game(a, sc, t + 6, extra)
+    rc, text = run_game(a, sc, sc.budget(), extra)
     rep = Report()
     modes = runner.modes(text)
     print('SetDisplayMode calls:', ', '.join('%dx%d' % m for m in modes) or 'none')
@@ -325,7 +328,8 @@ def run_popups(a):
     w, h = lay.w, lay.h
     fw, fh = fit(w, h)
     sc = Shots(a.out)
-    t = screens.to_skirmish(sc, lay, 13, radio) + LOAD
+    screens.to_skirmish(sc, lay, 13, radio)
+    t = sc.on()
     sc.snap(t, 'a_map')
     dialogs = [name for name in screens.HUD_BUTTONS if name != 'techtree']
     for name in dialogs:
@@ -391,12 +395,13 @@ def run_popups(a):
     sc.at(t + 20.5, 'esc')
     sc.snap(t + 23.5, 'f_back')
     t += 25
+    sc.stop(t + 1)
     extra = ['--res', '%dx%d' % a.res] if a.res else []
     saves = os.path.join(a.game, 'SaveGame')
     for f in os.listdir(saves) if os.path.isdir(saves) else []:
         if f.lower().startswith('rescheck'):
             os.remove(os.path.join(saves, f))
-    rc, text = run_game(a, sc, t + 4, extra)
+    rc, text = run_game(a, sc, sc.budget(), extra)
     rep = Report()
     modes = runner.modes(text)
     print('SetDisplayMode calls:', ', '.join('%dx%d' % m for m in modes) or 'none')
@@ -432,7 +437,8 @@ def run_load(a):
     row = screens.saved_row(lay, a.game, name)
     lx, l0, ls, load_ok = lay.load_list
     sc = Shots(a.out)
-    t = screens.to_skirmish(sc, lay, 13, 1280) + LOAD
+    screens.to_skirmish(sc, lay, 13, 1280)
+    t = sc.on()
     sc.snap(t, 'a_map')
     # Save Game: a name, OK
     sc.click(t + 1, lay.hud['menu'])
@@ -454,14 +460,15 @@ def run_load(a):
             sc.snap(t + 12, tag + '_list')
             sc.click(t + 13, (int(round(lx)), int(round(l0 + ls * row))))
             sc.click(t + 15, load_ok)
-        sc.move(t + 16, SAFE)
-        sc.snap(t + 75, tag)
-        sc.move(t + 76, lay.hud['menu'])
-        sc.snap(t + 77.8, tag + '_before')   # just before: the game runs, its units move
-        sc.click(t + 78, lay.hud['menu'])
-        sc.snap(t + 81, tag + '_menu')
-        sc.at(t + 82, 'esc')
-        return t + 84
+        t = sc.on()
+        sc.move(t, SAFE)
+        sc.snap(t + 2, tag)
+        sc.move(t + 3, lay.hud['menu'])
+        sc.snap(t + 4.8, tag + '_before')   # just before: the game runs, its units move
+        sc.click(t + 5, lay.hud['menu'])
+        sc.snap(t + 8, tag + '_menu')
+        sc.at(t + 9, 'esc')
+        return t + 11
 
     t = new_game(t, 'b_loaded', 'load')
     # Options: Screen Size 1024x768, then the third size again
@@ -476,7 +483,8 @@ def run_load(a):
     sc.snap(t, 'c_switched')
     t = new_game(t + 2, 'd_loaded', 'load')
     t = new_game(t, 'e_restarted', 'restart')
-    rc, text = run_game(a, sc, t + 4, ['--res', '%dx%d' % a.res])
+    sc.stop(t + 1)
+    rc, text = run_game(a, sc, sc.budget(), ['--res', '%dx%d' % a.res])
     rep = Report()
     modes = runner.modes(text)
     print('SetDisplayMode calls:', ', '.join('%dx%d' % m for m in modes) or 'none')

@@ -86,6 +86,7 @@ build\swgbrecomp.exe --run --fps 60                           60 frames a second
 build\swgbrecomp.exe --run --fps off                          the game's own rate: ~900 a second, a whole core
 build\swgbrecomp.exe --run --headless --fps-log               frames, game clock, steps a second
 build\swgbrecomp.exe --run --smooth                           units drawn between steps (framerate.md)
+build\swgbrecomp.exe --run --fast-start                       skip the single-player skirmish launch sting
 build\swgbrecomp.exe --run --headless --record out.mp4 --record-fps 120   record at 120 frames a second (1..1000, default 30)
 build\swgbrecomp.exe --run --headless --profile p.txt         where the game thread's time goes (performance.md)
 build\swgbrecomp.exe --run --films "<Steam>\Game"            films the game cannot find, from there

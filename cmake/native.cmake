@@ -111,6 +111,7 @@ add_executable(swgb
   src/runtime/coverage.c
   src/runtime/widescreen.c
   src/runtime/smooth.c
+  src/runtime/faststart.c
   src/runtime/dplay.c
   src/runtime/inflate.c
   src/runtime/cdaudio.c

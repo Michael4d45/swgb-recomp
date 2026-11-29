@@ -87,6 +87,8 @@ int key_parse(char* tok, step_t* out, int strict) {
         if (sscanf(strchr(what, ':') + 1, "%23[^:]:%23s", st.xs, st.ys) != 2) { fprintf(stderr, "--keys: %s\n", what); if (strict) exit(1); return 0; }
     } else if (!strcmp(what, "setcursor")) {   /* the pointer comes back into the window (WM_SETCURSOR) */
         st.setcursor = 1;
+    } else if (!strcmp(what, "stop")) {        /* end the run cleanly (exit 4 via host watchdog) */
+        st.stop = 1;
     } else if (!strncmp(what, "click:", 6) || !strncmp(what, "rclick:", 7) || !strncmp(what, "move:", 5) ||
                !strncmp(what, "ldown:", 6) || !strncmp(what, "lup:", 4)) {
         /* ldown and lup hold the left button across the moves between them: a drag
@@ -165,6 +167,7 @@ static int g_nsteps;
 static keys_run_fn g_run;
 static char g_live_path[4096];
 static DWORD g_t0;
+static int g_started;
 
 static void arm(const char* name) {
     EnterCriticalSection(&g_wait_cs);
@@ -210,6 +213,7 @@ static DWORD WINAPI script_thread(LPVOID unused) {
             wait_file(st->on);
             t0 = GetTickCount();
             printf("[keys] %s opened: times count from here\n", st->on);
+            fflush(stdout);
             continue;
         }
         for (int j = i + 1; j < g_nsteps; j++)   /* the next wait listens from now */
@@ -255,9 +259,14 @@ static DWORD WINAPI live_thread(LPVOID unused) {
     return 0;
 }
 
+unsigned long keys_elapsed_ms(void) {
+    return g_started ? (unsigned long)(GetTickCount() - g_t0) : 0;
+}
+
 void keys_start(step_t* steps, int n, const char* live_file, keys_run_fn run) {
     g_steps = steps, g_nsteps = n, g_run = run;
     g_t0 = GetTickCount();
+    g_started = 1;
     if (n) {
         InitializeCriticalSection(&g_wait_cs);
         g_seen_ev = CreateEventA(NULL, FALSE, FALSE, NULL);

@@ -40,6 +40,7 @@
 #include "coverage.h"
 #include "widescreen.h"
 #include "smooth.h"
+#include "faststart.h"
 #include "dplay.h"
 #include "cdaudio.h"
 #include "profile.h"
@@ -294,8 +295,11 @@ static void client_and_picture(int* cw, int* ch, int pic[4]) {
     }
 }
 
-/* One step, now: a shot, a size, the cursor, a click or a key. */
+static void finish_watchdog(const char* why);
+
+/* One step, now: stop, a shot, a size, the cursor, a click or a key. */
 static void key_run(step_t* st) {
+    if (st->stop) { finish_watchdog("stop"); return; }
     if (st->shot[0]) { write_bmp(st->shot); return; }   /* wshot too: no bars to show here */
     if (st->size) {
         struct SDL_Window* w = g_headless ? NULL : hle_screen_sdl_window();
@@ -409,13 +413,23 @@ static void on_fault(int sig, siginfo_t* si, void* uc) {
     _exit(3);
 }
 
+static void finish_watchdog(const char* why) {
+    if (why) {
+        fprintf(stderr, "\n[watchdog] %s at %.2f s: in sub_%08X, last import %s, %u indirect calls, %ld frames\n",
+                why, keys_elapsed_ms() / 1000.0, g_cur_func, g_cur_import ? g_cur_import : "(none)", g_icall_count, swgb_frames);
+    } else {
+        fprintf(stderr, "\n[watchdog] %u s: in sub_%08X, last import %s, %u indirect calls, %ld frames\n",
+                g_watchdog_s, g_cur_func, g_cur_import ? g_cur_import : "(none)", g_icall_count, swgb_frames);
+    }
+    fflush(stdout);
+    fflush(stderr);
+    hle_exit(4);
+}
+
 static void* watchdog(void* unused) {
     (void)unused;
     sleep(g_watchdog_s);
-    fprintf(stderr, "\n[watchdog] %u s: in sub_%08X, last import %s, %u indirect calls, %ld frames\n",
-            g_watchdog_s, g_cur_func, g_cur_import ? g_cur_import : "(none)", g_icall_count, swgb_frames);
-    fflush(stdout);
-    hle_exit(4);
+    finish_watchdog(NULL);
     return NULL;
 }
 
@@ -506,10 +520,11 @@ static void cd_pick(const char* dir) {
     printf("  play disc: D: = %s\n", full);
 }
 
-/* The host's own indirect-call targets: --res (widescreen.c), then --smooth (smooth.c). */
+/* The host's own indirect-call targets: --res (widescreen.c), --smooth (smooth.c), --fast-start (faststart.c). */
 static recomp_func_t lookup_hooks(uint32_t va) {
     recomp_func_t f = widescreen_w ? widescreen_lookup(va) : NULL;
-    return f ? f : smooth_lookup(va);
+    if (!f) f = smooth_lookup(va);
+    return f ? f : fast_start_lookup(va);
 }
 
 static void usage(void) {
@@ -517,7 +532,7 @@ static void usage(void) {
            "                  [--shot S file.bmp] [--keys SCRIPT|@FILE] [--keys-live FILE] [--watchdog S] [--files] [--multi]\n"
            "                  [--exe work/" GUEST_EXE "] [--game game] [--cd DIR] [--films DIR]\n"
            "                  [--args \"<game switches>\"] [--fullscreen] [--scale sharp|smooth|crt|nearest|integer]\n"
-           "                  [--res WxH|desktop] [--hud-sides fill|black] [--fps N|off] [--fps-log] [--smooth]\n"
+           "                  [--res WxH|desktop] [--hud-sides fill|black] [--fps N|off] [--fps-log] [--smooth] [--fast-start]\n"
            "                  [--mp-port N] [--mp-join HOST[,HOST]] [--mp-log] [--music off|DIR]\n"
            "                  [--profile FILE] [--profile-window A:B] [--profile-hz N]\n"
            "                  [--trace]\n");
@@ -567,6 +582,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--args") && i + 1 < argc) snprintf(guest_args, sizeof guest_args, " %s", argv[++i]);
         else if (!strcmp(argv[i], "--trace")) win32hle_trace = 1;
         else if (!strcmp(argv[i], "--smooth")) smooth_on = 1;
+        else if (!strcmp(argv[i], "--fast-start")) fast_start_on = 1;
         else if (!strcmp(argv[i], "--films") && i + 1 < argc) {
             static char films[PATH_MAX];
             if (!realpath(argv[++i], films)) { fprintf(stderr, "--films: no folder %s\n", argv[i]); return 1; }
@@ -665,7 +681,8 @@ int main(int argc, char** argv) {
     framerate_start(headless);
     if (widescreen_w) printf("  --res: the 1280 x 1024 screen size is %dx%d\n", widescreen_w, widescreen_h);
     smooth_init();                                        /* --smooth: objects drawn between steps (smooth.c) */
-    if (widescreen_w || smooth_hooked) hle_lookup_manual_hook = lookup_hooks;
+    fast_start_init();                                    /* --fast-start: launch audio sting skipped (faststart.c) */
+    if (widescreen_w || smooth_hooked || fast_start_on) hle_lookup_manual_hook = lookup_hooks;
     hle_on_exit = on_exit_close;
     if (getenv("SWGB_MSG_TRACE")) hle_proc_hook = msg_trace;
     g_prev_primary_hook = hle_dd_primary_hook;
