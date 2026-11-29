@@ -6,6 +6,7 @@ every environment variable the sources read is in docs/building.md.
     py -3 -m unittest -v tests.unit.test_tools        (tools/test.py --level unit runs it)
 """
 import argparse
+import ast
 import json
 import os
 import random
@@ -506,6 +507,20 @@ class SoakPlans(unittest.TestCase):
             for n in ('eh.ga1', 'recorded game -  21-Jan-2023.mg1', 'zz.gax', 'b.mgx'):
                 open(os.path.join(d, 'SaveGame', n), 'w').close()
             self.assertEqual(screens.saved_row(CC, d, 'soak9'), 2)
+
+    def test_cc_screen_1024_and_1280(self):
+        for size in (1024, 1280):
+            lay = screens.layout('cc', size)
+            s = soak.Script()
+            t0 = screens.set_screen(s, 12, size)
+            soak.plan_play(s, lay, random.Random(4), 'o',
+                           self.args(mode='monkey', idle_campaign=False, my_civ=None, civs=[]),
+                           'monkey', 9, t0)
+            clicks = [w for _, w in s.steps if w.startswith('click:')]
+            self.assertEqual(clicks[1], 'click:%d:%d' % screens.SCREEN_RADIO[size])
+            self.assertIn('click:%d:%d' % lay.hud['menu'], clicks)
+            self.assertNotIn('click:%d:%d' % CC.hud['menu'], clicks)
+            self.assertIn('click:%d:%d' % lay.save_ok, clicks)
 
 
 class LiftCheck(unittest.TestCase):
@@ -1111,7 +1126,7 @@ class Runner(unittest.TestCase):
             runner.resolve_port_base(65530, env={})
         # All multiplayer checks use disjoint 4-port spans starting from --port-base.
         offsets = sorted(off for _, _, _, _, _, off, _ in runner.MP_CHECKS)
-        self.assertEqual(offsets, [0, 4, 8, 12, 16, 20, 24, 28])
+        self.assertEqual(offsets, [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44])
 
         with tempfile.TemporaryDirectory() as d:
             xml_path = os.path.join(d, 'ctest.xml')
@@ -1352,6 +1367,68 @@ class MpPair(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.mp.resolve_port(0, env={})
 
+    def test_ai_setup_chat_victory_and_setup_drop(self):
+        mp = self.mp
+        a = argparse.Namespace(players=2, minutes=6, activity='busy', seed=1, cc=False,
+                               ai=2, setup_chat=True, chat=False, victory=True,
+                               drop=None, quit=None, resign=None, save=None, setup_drop=None)
+        ta, wd_a = mp.script(BASE, 'a', 0, 2, a, 'out')
+        tb, _ = mp.script(BASE, 'b', 1, 2, a, 'out')
+        ry2 = mp.SETUP_SLOT_Y0 + mp.SETUP_SLOT_STEP * 2
+        ry3 = mp.SETUP_SLOT_Y0 + mp.SETUP_SLOT_STEP * 3
+        self.assertIn('click:%d:%d' % (mp.SETUP_SLOT_ARROW_X, ry2), ta)
+        self.assertIn('click:%d:%d' % (mp.SETUP_SLOT_X, ry2 + mp.SETUP_SLOT_AI_DY), ta)
+        self.assertIn('click:%d:%d' % (mp.SETUP_SLOT_ARROW_X, ry3), ta)
+        self.assertIn('click:%d:%d' % (mp.SETUP_SLOT_X, ry3 + mp.SETUP_SLOT_AI_DY), ta)
+        self.assertIn('click:%d:%d' % mp.SETUP_CHAT_BOX, ta)
+        self.assertIn('click:%d:%d' % mp.SETUP_CHAT_BOX, tb)
+        self.assertIn('click:%d:%d' % mp.SETUP_START, ta)
+        self.assertGreater(ta.index('click:%d:%d' % mp.SETUP_READY),
+                           ta.index('click:%d:%d' % (mp.SETUP_SLOT_X, ry3 + mp.SETUP_SLOT_AI_DY)))
+
+        plan_b = mp.game_plan(random.Random(1), BASE, 'b', 1, 2, a, 'out')
+        b_steps = [s for _, s in plan_b]
+        self.assertIn('click:%d:%d' % mp.MP_MENU['resign'], b_steps)
+        self.assertIn('click:%d:%d' % mp.MENU_YES, b_steps)
+        self.assertTrue(any('victory_screen.bmp' in s for s in b_steps))
+
+        sd = argparse.Namespace(players=3, minutes=4, activity='busy', seed=1, cc=False,
+                                ai=0, setup_chat=False, chat=False, victory=False,
+                                drop=None, quit=None, resign=None, save=None, setup_drop='a')
+        tsa, _ = mp.script(BASE, 'a', 0, 3, sd, 'out')
+        tsc, _ = mp.script(BASE, 'c', 2, 3, sd, 'out')
+        self.assertNotIn('click:%d:%d' % mp.SETUP_START, tsa)
+        self.assertIn('setup_ready.bmp', tsc)
+
+        with tempfile.NamedTemporaryFile('w', suffix='.log', delete=False, encoding='utf-8') as tf:
+            tf.write('[mp] setup chat from player 1 (00010001) to 00010002 (YYNNNNNN): "setupchata"\n'
+                     '[mp] chat from player 2 (00010002) to 00010001 (YYNNNNNN): "mpchatb1"\n')
+            lp = tf.name
+        try:
+            self.assertEqual(mp.setup_chats(lp), {'setupchata': 1})
+            _, chats, _, _, _, _ = mp.check(lp)
+            self.assertEqual(chats, {'mpchatb1': 2})
+        finally:
+            os.remove(lp)
+
+        from checks import common as chk_common, soak as chk_soak
+        offs = [off for _, _, _, _, _, off, _ in chk_soak.MP_SOAK]
+        self.assertEqual(len(offs), len(set(offs)))
+        self.assertTrue(all(8 <= o <= chk_common.MP_MAX_OFFSET and o % chk_common.MP_PORT_SPAN == 0 for o in offs))
+        self.assertGreaterEqual(len(chk_soak.MP_SOAK), 8)
+        cc_soaks = {n for n, g, _, _ in chk_soak.SOAKS if g == 'cc'}
+        self.assertIn('monkey-1024', cc_soaks)
+        self.assertIn('monkey-1280', cc_soaks)
+
+    def test_cli_validation_for_new_flags(self):
+        import subprocess
+        for bad in (['--players', '2', '--ai', '7'], ['--players', '4', '--ai', '5'],
+                    ['--players', '2', '--setup-drop', 'a'],
+                    ['--players', '3', '--setup-drop', 'a', '--drop', 'b@1']):
+            r = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'mp_pair.py')] + bad,
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, bad)
+
 
 ENV_READS = [
     re.compile(r'''\b(?:getenv|GetEnvironmentVariable[AW]?)\s*\(\s*L?["']([A-Za-z_][A-Za-z0-9_()]*)'''),
@@ -1402,6 +1479,137 @@ class EnvVars(unittest.TestCase):
                  '$env:SWGB_E', "env = dict(os.environ, SWGB_F='1')"]
         got = [name for line in lines for rx in ENV_READS for name in rx.findall(line)]
         self.assertEqual(got, ['SWGB_A', 'SWGB_B', 'SWGB_C', 'SWGB_D', 'ProgramFiles(x86)', 'SWGB_E'])
+
+
+PY_DUP_ALLOW = {
+    'analyse', 'check', 'compare', 'events', 'load', 'main', 'report', 'run', 'run_one',
+}
+C_DUP_ALLOW = {
+    'd_AddRef', 'd_Compact', 'd_GetCaps', 'd_Initialize', 'd_QueryInterface',
+    'd_Release', 'd_SetCooperativeLevel', 'fill', 'lock', 'main',
+    'native32_in_guest', 'now_ms', 'softdd_finish', 'spawn', 'unlock',
+}
+C_DEF_RX = re.compile(
+    r'^(?:static\s+)?(?:__inline\s+|inline\s+)?(?:[A-Za-z_][\w*\s]+?\s+\*?\s*)([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{',
+    re.M)
+C_KEYWORDS = {'if', 'while', 'for', 'switch', 'sizeof', 'return'}
+
+
+def find_python_duplicates(root):
+    defs = {}
+    tools_dir = os.path.join(root, 'tools')
+    for d, subdirs, files in os.walk(tools_dir):
+        subdirs[:] = [s for s in subdirs if s != '__pycache__']
+        for f in sorted(files):
+            if not f.endswith('.py'):
+                continue
+            p = os.path.join(d, f)
+            rel = os.path.relpath(p, root).replace(os.sep, '/')
+            with open(p, encoding='utf-8') as fh:
+                tree = ast.parse(fh.read(), filename=rel)
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef):
+                    defs.setdefault(node.name, set()).add(rel)
+    return {k: sorted(v) for k, v in defs.items() if len(v) > 1}
+
+
+def _is_win_linux_mirror(paths):
+    has_lin = any(p.startswith('src/linux/') for p in paths)
+    has_rt = any(p.startswith('src/runtime/') for p in paths)
+    return len(paths) == 2 and has_lin and has_rt
+
+
+def find_c_duplicates(root):
+    defs = {}
+    for top in ('src', 'tools'):
+        base = os.path.join(root, top)
+        if not os.path.isdir(base):
+            continue
+        for d, subdirs, files in os.walk(base):
+            subdirs[:] = [s for s in subdirs if s not in ('recomp', '__pycache__')]
+            for f in sorted(files):
+                if not f.endswith(('.c', '.h')):
+                    continue
+                p = os.path.join(d, f)
+                rel = os.path.relpath(p, root).replace(os.sep, '/')
+                with open(p, encoding='utf-8', errors='replace') as fh:
+                    txt = fh.read()
+                txt = re.sub(r'/\*.*?\*/', ' ', txt, flags=re.S)
+                txt = re.sub(r'//.*', '', txt)
+                for m in C_DEF_RX.finditer(txt):
+                    name = m.group(1)
+                    if name not in C_KEYWORDS:
+                        defs.setdefault(name, set()).add(rel)
+    return {k: sorted(v) for k, v in defs.items() if len(v) > 1 and not _is_win_linux_mirror(v)}
+
+
+class DuplicateHelpers(unittest.TestCase):
+    def test_no_unexpected_python_duplicates(self):
+        dups = find_python_duplicates(ROOT)
+        unexpected = {k: v for k, v in dups.items() if k not in PY_DUP_ALLOW}
+        self.assertEqual(unexpected, {}, 'extract shared Python helper instead of duplicating')
+
+    def test_no_unexpected_c_duplicates(self):
+        dups = find_c_duplicates(ROOT)
+        unexpected = {k: v for k, v in dups.items() if k not in C_DUP_ALLOW}
+        self.assertEqual(unexpected, {}, 'extract shared C helper instead of duplicating')
+
+    def test_self_check_catches_duplicates(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'tools'))
+            os.makedirs(os.path.join(d, 'src', 'runtime'))
+            for rel, body in (
+                ('tools/a.py', 'def dup_py_helper():\n    return 1\n'),
+                ('tools/b.py', 'def dup_py_helper():\n    return 2\n'),
+                ('src/runtime/a.c', 'static int dup_c_helper(int x) { return x; }\n'),
+                ('src/runtime/b.c', 'static int dup_c_helper(int x) { return x + 1; }\n'),
+            ):
+                with open(os.path.join(d, rel), 'w', encoding='utf-8') as fh:
+                    fh.write(body)
+            self.assertIn('dup_py_helper', find_python_duplicates(d))
+            self.assertIn('dup_c_helper', find_c_duplicates(d))
+
+
+def host_flag_diff(parsed_texts, usage_text):
+    parsed = set()
+    for txt in parsed_texts:
+        for m in re.finditer(r'strcmp\s*\([^,]+,\s*"(--[a-z0-9-]+)"\)', txt):
+            parsed.add(m.group(1))
+    parsed.discard('--help')
+    blk = usage_text.split('printf("usage: swgbrecomp')[1].split('recomp_trace_help')[0]
+    usage = set(re.findall(r'--[a-z0-9-]+', blk))
+    usage.discard('--help')
+    return parsed - usage, usage - parsed
+
+
+class HostCliFlags(unittest.TestCase):
+    def _read(self, rel):
+        with open(os.path.join(ROOT, rel), encoding='utf-8') as fh:
+            return fh.read()
+
+    def test_windows_host_flags_match_usage(self):
+        win_files = [self._read(p) for p in (
+            'src/runtime/host.c', 'src/runtime/framerate.c', 'src/runtime/profile_core.c',
+            'src/runtime/dplay.c', 'src/runtime/cdaudio.c')]
+        undoc, extra = host_flag_diff(win_files, self._read('src/runtime/host.c'))
+        self.assertEqual(undoc, set(), 'flags parsed by Windows host but missing from usage()')
+        self.assertEqual(extra, set(), 'flags in Windows usage() but not parsed')
+
+    def test_linux_host_flags_match_usage(self):
+        lin_files = [self._read(p) for p in (
+            'src/linux/main.c', 'src/linux/framerate.c', 'src/runtime/profile_core.c',
+            'src/runtime/dplay.c', 'src/runtime/cdaudio.c')]
+        undoc, extra = host_flag_diff(lin_files, self._read('src/linux/main.c'))
+        self.assertEqual(undoc - {'--dplay', '--mp-cross'}, set(),
+                         'unexpected flags parsed on Linux without usage()')
+        self.assertEqual(extra, set(), 'flags in Linux usage() but not parsed')
+
+    def test_self_check_catches_flag_drift(self):
+        u = 'printf("usage: swgbrecomp [--run] [--bogus]\\n"); recomp_trace_help();'
+        c = 'if (!strcmp(argv[i], "--run")) {} else if (!strcmp(argv[i], "--secret")) {}'
+        undoc, extra = host_flag_diff([c], u)
+        self.assertEqual(undoc, {'--secret'})
+        self.assertEqual(extra, {'--bogus'})
 
 
 if __name__ == '__main__':

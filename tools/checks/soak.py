@@ -16,6 +16,10 @@ MP_SOAK = [
     ('soak/mp-base-restore', 'soak', 'base', ['--players', '3', '--activity', 'busy', '--save', '8', '--restore'], 15, 20, 45),
     ('soak/mp-cc-4p', 'soak', 'cc', ['--players', '4', '--activity', 'busy', '--chat', '--drop', 'd@10'], 20, 24, 30),
     ('soak/mp-cc-restore', 'soak', 'cc', ['--players', '3', '--activity', 'busy', '--save', '8', '--restore'], 15, 28, 45),
+    ('soak/mp-base-ai-chat', 'soak', 'base', ['--players', '2', '--ai', '2', '--setup-chat', '--activity', 'busy'], 10, 32, 20),
+    ('soak/mp-base-victory', 'soak', 'base', ['--players', '2', '--victory', '--activity', 'busy'], 6, 36, 15),
+    ('soak/mp-base-setup-drop', 'soak', 'base', ['--players', '3', '--setup-drop', 'a', '--activity', 'busy'], 4, 40, 18),
+    ('soak/mp-base-setup-join-drop', 'soak', 'base', ['--players', '3', '--setup-drop', 'b', '--activity', 'busy'], 8, 44, 18),
 ]
 
 for _n, _lv, _k, _e, _m, _off, _b in MP_SOAK:
@@ -52,6 +56,8 @@ SOAKS = [
     ('missions-confederacy', 'cc', ['--mode', 'missions', '--campaign', 'Confederacy', '--first', '2'], 6),
     ('missions-republic', 'cc', ['--mode', 'missions', '--campaign', 'Galactic Republic', '--first', '2'], 6),
     ('ingame-load', 'cc', ['--mode', 'ingame-load'], 20),
+    ('monkey-1024', 'cc', ['--mode', 'monkey', '--screen', '1024'], 25),
+    ('monkey-1280', 'cc', ['--mode', 'monkey', '--screen', '1280'], 25),
 ]
 # soak.py's other endgame modes (defeat .. fight, chain) script the base game's screens and
 # campaign: it refuses them with --cc.

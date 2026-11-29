@@ -93,6 +93,7 @@ build\swgbrecomp.exe --run --headless --record out.mp4 --record-fps 120   record
 build\swgbrecomp.exe --run --headless --profile p.txt         where the game thread's time goes (performance.md)
 build\swgbrecomp.exe --run --films "<Steam>\Game"            films the game cannot find, from there
 build\swgbrecomp.exe --run --fullscreen --filter integer      borderless fullscreen, whole-number scaling
+build\swgbrecomp.exe --run --windowed --size 1280x960         windowed at 1280x960 client size, overriding saved prefs
 py -3 tools\conformance.py                                    the milestones, PASS/FAIL
 build\swgbrecomp.exe --run --mp-join 192.168.1.7             multiplayer: also look for games there (docs/multiplayer.md)
 ```
@@ -107,13 +108,22 @@ rectangle (a click in a bar lands on the nearest edge of the picture).
 | Flag | Hotkey | What |
 |---|---|---|
 | `--filter sharp\|smooth\|nearest\|integer` | `Alt+F12` cycles | `sharp` (default): nearest inside a texel, a one-pixel blend at its edges, so no shimmer and no blur at fractional scales. `smooth`: bilinear. `nearest`: nearest neighbour at any size (uneven pixels at odd scales). `integer`: nearest, whole multiples only (bars around, falls back to a fit when the window is smaller than the frame). The window title shows the filter. |
-| `--fullscreen` | `Alt+Enter` toggles | A borderless window the size of the monitor the window is on. The desktop's display mode is never changed, so Alt+Tab and other monitors behave as for any window. |
-| `--scale N` | | The window starts at N times the game's mode (1..16; default: 85% of the screen height). Resize it freely after that. |
-| `--refresh HZ` | | Pace frames to HZ instead of the monitor's refresh rate. |
+| `--fullscreen` / `--windowed` | `Alt+Enter` toggles | Borderless fullscreen across the monitor the window is on (`--windowed` overrides a saved fullscreen state). The desktop's display mode is never changed, so Alt+Tab and other monitors behave as for any window. |
+| `--scale N` | | The window starts at N times the game's mode (1..16; default: 85% of the screen height), overriding any saved `--size`. Resize it freely after that. |
+| `--size WxH` | | Start with a `W`x`H` client area (`320x240..8192x8192`), overriding `--scale` and any saved size. |
+| `--refresh HZ` | | Pace frames to HZ instead of the monitor's refresh rate. `IDirectDraw::GetMonitorFrequency` also reports the window's live monitor refresh rate (clamped to `24..1000` Hz, or `60` headless). |
 | `--present gdi\|d3d11` | | How the picture reaches the window: GDI (default) or a Direct3D 11 flip-model swap chain that scales on the GPU (falls back to GDI if it cannot start); [performance.md](performance.md). |
 | `--vsync` | | With `--present d3d11`, wait for vblank in `IDXGISwapChain::Present(1, 0)` instead of `Present(0, 0)`. |
 | `--smooth` | `Alt+F11` toggles | Draw units interpolated between simulation steps ([framerate.md](framerate.md#--smooth-drawn-between-steps)); prints `[smooth] on` / `[smooth] off`. |
 | `--present-log` | | Once a second on stderr: presents, frames shown, the refresh rate and filter, and how many frames the timer showed (held back, window damage, a text field up). |
+
+Interactive runs remember your last client window size (`320x240..8192x8192`),
+scaler `--filter`, and `--fullscreen`/`--windowed` state under
+`HKCU\Software\swgb-recomp\HostPrefs` (`hostprefs.h`). Explicit CLI flags
+(`--windowed`, `--fullscreen`, `--size`, `--scale`, `--res`, `--filter`) always
+override saved preferences, and scripted/headless test runs (`--headless`,
+`--keys`, `--keys-live`, `--watchdog`, or `--run` omitted) never read or write
+saved preferences so tests stay isolated.
 
 The game presents far more often than a display refreshes (every
 `Unlock`/`ReleaseDC` of a primary without a back buffer: tens of thousands a

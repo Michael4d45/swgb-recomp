@@ -5,6 +5,9 @@
 
 extern int         softdd_headless;      /* present nowhere but --record */
 extern int         softdd_scale;         /* windowed client = mode x scale */
+extern int         softdd_win_w;         /* preferred or --size client width */
+extern int         softdd_win_h;         /* preferred or --size client height */
+extern int         softdd_win_exact;     /* use softdd_win_w x softdd_win_h on first fit */
 extern const char* softdd_record;        /* mp4 path, or NULL */
 extern int softdd_record_fps;            /* its frame rate, 30 unless --record-fps */
 extern int         softdd_stop_after;    /* exit after N presents, 0 = never */

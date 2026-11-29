@@ -325,6 +325,19 @@ static void test_ports(void) {
     CHECK(dpw_resolve_port(65533, "2450") == 2450, "invalid CLI falls back to valid env");
 }
 
+static void test_found_migration_addr(void) {
+    CHECK(!dpw_found_should_update_addr(2340, 2340, 1000, 1050, DPLAY_FOUND_STALE_MS),
+          "same port rapid multi-NIC reply keeps first address");
+    CHECK(!dpw_found_should_update_addr(2340, 2340, 1000, 2000, DPLAY_FOUND_STALE_MS),
+          "same port 1s poll keeps first address");
+    CHECK(dpw_found_should_update_addr(2340, 51234, 1000, 1010, DPLAY_FOUND_STALE_MS),
+          "migrated host port updates address immediately");
+    CHECK(dpw_found_should_update_addr(2340, 2340, 1000, 3500, DPLAY_FOUND_STALE_MS),
+          "stale entry updates address even on same port");
+    CHECK(dpw_found_should_update_addr(2340, 2340, 0xFFFFFF00u, 2500u, DPLAY_FOUND_STALE_MS),
+          "tick wraparound handles staleness");
+}
+
 int main(void) {
     test_wbuf_rbuf();
     test_rbuf_errors();
@@ -332,6 +345,7 @@ int main(void) {
     test_discovery();
     test_sync();
     test_ports();
+    test_found_migration_addr();
     if (fails) {
         printf("%d FAILED\n", fails);
         return 1;

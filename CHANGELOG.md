@@ -6,6 +6,40 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Interactive window preference persistence (`src/runtime/hostprefs.h`,
+  `host.c`, `softdd.c`, `softdd.h`): remembers client window size, scaler
+  `--filter`, and `--fullscreen`/`--windowed` state across interactive runs
+  under `HKCU\Software\swgb-recomp\HostPrefs`; adds `--size WxH` and
+  `--windowed` CLI flags; explicit CLI options always override stored
+  preferences and `--headless`/test runs never read or write prefs (tested in
+  `tests/unit/reg_isolate_test.c`).
+- Live monitor refresh-rate query (`src/runtime/softdd.c`, `softdd_int.h`):
+  `d_GetMonitorFrequency` now queries the window's active monitor via
+  `MonitorFromWindow`/`GetMonitorInfoA`/`EnumDisplaySettingsA` (with
+  primary-display fallback, `[24..1000]` clamping, `60` under `--headless`,
+  and `DDERR_INVALIDPARAMS` on `NULL`), with unit tests in
+  `tests/unit/softdd_test.c`.
+- Setup-screen host migration discovery & setup-chat logging
+  (`src/runtime/dplay.c`, `dplay_wire.c`, `dplay_wire.h`): binds UDP/TCP
+  discovery on migration when previously unbound (with backoff retry),
+  refreshes stale `S_FOUND` addresses after `DPLAY_FOUND_STALE_MS` (2500 ms)
+  in `dpw_found_should_update_addr` (`tests/unit/dplay_wire_test.c`), keeps
+  `g_sd.dwCurrentPlayers` synced across migration/joins/leaves, and logs
+  setup-screen chat packets (`d[1] == 1`). Verified across two Windows hosts
+  over LAN (3 min busy + bidirectional chat: 58/58 shared sync records, 0
+  diffs) and Windows–Linux `--mp-cross` (8 min: 114/114 shared records, 0
+  diffs).
+- Expanded multiplayer and Clone Campaigns test coverage (`tools/soak.py`,
+  `tools/mp_pair.py`, `tools/checks/soak.py`, `tools/checks/common.py`):
+  adds `--cc --screen 1024|1280` with centered HUD panel clicks in `monkey()`
+  plus `soak/cc-monkey-1024` and `soak/cc-monkey-1280`; adds `mp_pair.py`
+  `--ai`, `--setup-chat`, `--victory`, and `--setup-drop` scenarios plus
+  four corresponding `MP_SOAK` checks (`MP_MAX_OFFSET = 44`).
+- Deferred CI checks in `tests/unit/test_tools.py`: `DuplicateHelpers` (AST
+  check preventing duplicate helper definitions across `tools/`) and
+  `HostCliFlags` (verifies every parsed CLI flag in `host.c` and
+  `src/linux/main.c` appears in its `usage()` string), plus updating
+  `host.c` `usage()` with `--size`, `--windowed`, and `--mp-cross`.
 - Live `--smooth` toggle hotkey (`Alt+F11`) on Windows (`host.c`, `smooth.c`)
   and native Linux (`src/linux/main.c`, `src/linux/shims.c`), printing
   `[smooth] on` / `[smooth] off`, dropping stale history on re-enable, and

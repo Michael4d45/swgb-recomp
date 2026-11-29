@@ -311,6 +311,7 @@ static int g_npeers;
 static SOCKET g_plisten = INVALID_SOCKET;   /* a client's listener */
 static u_short g_plisten_port;
 static DWORD g_migrate_until;              /* a new host: players not back by then are dropped */
+static DWORD g_disc_retry_at;              /* a promoted host retrying its UDP discovery socket */
 static int g_lost;                         /* a client: the host went, and no new one took over */
 typedef struct backlog { struct backlog* next; DPID from, to; wbuf w; } backlog_t;
 static backlog_t* g_backlog;
@@ -584,6 +585,28 @@ static SOCKET connect_within(uint32_t ip, u_short port, int ms) {
     return INVALID_SOCKET;
 }
 
+static int bind_disc_socket(void) {
+    for (int k = 0; k < DPLAY_PORT_SPAN; k++) {
+        struct sockaddr_in a = { AF_INET };
+        a.sin_port = htons((u_short)(g_port + k));
+        SOCKET u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (u == INVALID_SOCKET) continue;
+        BOOL one = TRUE;
+#ifdef SO_EXCLUSIVEADDRUSE
+        setsockopt(u, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one);
+#else
+        (void)one;
+#endif
+        if (!bind(u, (struct sockaddr*)&a, sizeof a)) {
+            g_disc = u;
+            LOG("discovery socket bound on UDP port %d", g_port + k);
+            return 1;
+        }
+        closesocket(u);
+    }
+    return 0;
+}
+
 /* A client whose host is gone (lock held): the old host's players leave, and the process with
  * the lowest player id left becomes the host (DPSYS_HOST); the others connect to it. */
 static void migrate(void) {
@@ -598,15 +621,18 @@ static void migrate(void) {
     if (bi < 0 || !(g_sd.dwFlags & DPSESSION_MIGRATEHOST) || g_plisten == INVALID_SOCKET) { session_lost(); return; }
     if (g_pl[bi].owner == -1) {
         DPID top = 0;
+        int pending = 0;
         g_role = 1;
         g_listen = g_plisten, g_plisten = INVALID_SOCKET, g_tcp_port = g_plisten_port;
         for (int k = 0; k < g_npl; k++) {
-            if (g_pl[k].owner != -1) g_pl[k].owner = -2;
+            if (g_pl[k].owner != -1) { g_pl[k].owner = -2; pending = 1; }
             if (g_pl[k].id > top) top = g_pl[k].id;
         }
+        g_sd.dwCurrentPlayers = (DWORD)g_npl;
+        if (g_disc == INVALID_SOCKET && !bind_disc_socket()) g_disc_retry_at = GetTickCount() + 250;
         if (g_next_id <= top) g_next_id = top + 1;
         g_npeers = 0;
-        g_migrate_until = GetTickCount() + 15000;
+        g_migrate_until = pending ? GetTickCount() + 15000 : 0;
         sys_simple(DPSYS_HOST);
         LOG("the host is gone (%.1f s): this process hosts now (DPSYS_HOST), on TCP port %d", secs(), g_tcp_port);
         return;
@@ -889,8 +915,12 @@ static void enum_read(void) {
     f.seen = GetTickCount();
     int i;
     for (i = 0; i < g_nfound; i++) if (IsEqualGUID(&g_found[i].inst, &f.inst)) break;
-    if (i < g_nfound) {   /* the same session again: keep the address it was first seen at */
-        f.addr = g_found[i].addr;
+    if (i < g_nfound) {   /* keep the first interface unless the host moved (port change) or timed out */
+        uint32_t old_port = ntohs(g_found[i].addr.sin_port);
+        if (dpw_found_should_update_addr(old_port, port, g_found[i].seen, f.seen, DPLAY_FOUND_STALE_MS))
+            LOG("updated \"%s\" to %s:%lu (%lu/%lu players)", u8(f.name), inet_ntoa(from.sin_addr), (unsigned long)port, f.sd.dwCurrentPlayers, f.sd.dwMaxPlayers);
+        else
+            f.addr = g_found[i].addr;
         g_found[i] = f;
     } else if (g_nfound < 16) {
         g_found[g_nfound++] = f;
@@ -975,6 +1005,10 @@ static DWORD WINAPI net_thread(LPVOID unused) {
         }
         /* a ping each second each way; 30 s of silence is a drop (a pulled cable sends no FIN) */
         DWORD now = GetTickCount();
+        if (g_role == 1 && g_disc == INVALID_SOCKET && g_disc_retry_at && (int)(now - g_disc_retry_at) >= 0) {
+            if (bind_disc_socket()) g_disc_retry_at = 0;
+            else g_disc_retry_at = now + 250;
+        }
         for (int i = 0; i < g_nconn; i++) {
             conn_t* c = &g_conn[i];
             if (c->s == INVALID_SOCKET) continue;
@@ -1042,6 +1076,7 @@ static void net_stop(void) {
     if (g_disc != INVALID_SOCKET) { closesocket(g_disc); g_disc = INVALID_SOCKET; }
     g_npeers = 0;
     g_migrate_until = 0;
+    g_disc_retry_at = 0;
     backlog_free();
     unlock();
 }
@@ -1256,6 +1291,7 @@ static HRESULT __stdcall dp_CreatePlayer(dpobj* o, DPID* lpid, DPN* name, HANDLE
         p.id = (DPID)g_reply_val;
         lock();
         g_pl[g_npl++] = p;
+        g_sd.dwCurrentPlayers = (DWORD)g_npl;
         unlock();
     }
     *lpid = p.id;
@@ -1279,6 +1315,7 @@ static HRESULT __stdcall dp_DestroyPlayer(dpobj* o, DPID id) {
         conn_send(&g_conn[0], &w);
         free(w.b);
         g_pl[i] = g_pl[--g_npl];
+        g_sd.dwCurrentPlayers = (DWORD)g_npl;
     } else {
         player_t q = *p;
         g_pl[i] = g_pl[--g_npl];
@@ -1552,18 +1589,20 @@ static HRESULT __stdcall dp_Open(dpobj* o, SD2* sd, DWORD flags) {
     return DPERR_INVALIDFLAGS;
 }
 
-/* A chat line the game takes in, for the log (tools/mp_pair.py --chat checks every player got
- * every line). The game's own message: 'C', 2, ..., the sender's player number (a byte at 12; 13 is not set),
- * "Y"/"N" for each of the eight players it goes to (14-21), the text at 29 up to a 0. */
+/* A chat line the game takes in, for the log (tools/mp_pair.py --chat/--setup-chat checks
+ * every player got every line). The game's own message: 'C', 1 (setup) or 2 (in-game), ...,
+ * the sender's player number (a byte at 12; 13 is not set), "Y"/"N" for each of the eight
+ * players it goes to (14-21), the text at 29 up to a 0. */
 static void chat_seen(DPID from, DPID to, const uint8_t* d, DWORD n) {
-    if (n < 31 || d[0] != 'C' || d[1] != 2) return;
+    if (n < 31 || d[0] != 'C' || (d[1] != 1 && d[1] != 2)) return;
     for (int i = 14; i < 22; i++) if (d[i] != 'Y' && d[i] != 'N') return;
     char text[128];
     int k = 0;
     for (DWORD i = 29; i < n && d[i] && k < (int)sizeof text - 5; i++)
         k += d[i] >= 0x20 && d[i] < 0x7F && d[i] != '"' && d[i] != '\\' ? (text[k] = (char)d[i], 1) : _snprintf(text + k, 5, "\\x%02X", d[i]);
     text[k] = 0;
-    printf("[mp] chat from player %u (%08lX) to %08lX (%.8s): \"%s\"\n", d[12], from, to, (const char*)d + 14, text);
+    printf("[mp] %schat from player %u (%08lX) to %08lX (%.8s): \"%s\"\n",
+           d[1] == 1 ? "setup " : "", d[12], from, to, (const char*)d + 14, text);
 }
 
 static HRESULT __stdcall dp_Receive(dpobj* o, DPID* from, DPID* to, DWORD flags, void* data, DWORD* size) {

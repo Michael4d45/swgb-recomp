@@ -42,7 +42,7 @@ Every run is `--headless --multi` (never a window, never the user's game):
 
 --screen 1024|1280 sets the Screen Size on the main menu's Options first (it
 lasts for that run: the game stores it only when it exits normally) and moves
-the HUD's clicks to that size's layout (base game only).
+the HUD's clicks to that size's layout.
 
 In every mode the game speed is set to Fast (--speed) and the game is saved
 once, 40% of the way in (--no-save).
@@ -201,9 +201,10 @@ def monkey(s, lay, rnd, t0, t1, out):
             s.at(t, rnd.choice(MONKEY_KEYS))
         elif r < 0.71:
             # A HUD panel (objectives, chat, diplomacy, ...): a click or two inside it, then Escape.
+            cx, cy = (lay.w - 800) // 2, (lay.h - 600) // 2
             s.click(t, lay.hud[rnd.choice(['objectives', 'chat', 'diplomacy', 'techtree'])])
             for k in range(rnd.randint(0, 3)):
-                s.click(t + 1.5 + k, (rnd.randint(150, 650), rnd.randint(120, 450)))
+                s.click(t + 1.5 + k, (rnd.randint(150, 650) + cx, rnd.randint(120, 450) + cy))
             s.at(t + 5, 'esc')
             t += 5
         elif r < 0.72:
@@ -842,8 +843,6 @@ def main():
         if args.mode in ENDGAME and args.mode not in CC_MODES:
             sys.exit('--cc: --mode %s plays the base game\'s screens; skirmish, monkey, campaign, %s'
                      % (args.mode, ', '.join(CC_MODES)))
-        if args.screen and args.screen != 800:
-            sys.exit('--cc: --screen is the base game\'s (its main menu\'s Options are elsewhere)')
     lay = screens.layout(kind, args.screen or 800)
     P = runner.paths()
     args.run = args.run or P.host(kind)
