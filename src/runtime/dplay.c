@@ -69,6 +69,7 @@ typedef int sock_len;
 #define WSTR(s) L##s
 #endif
 #include "dplay.h"
+#include "dplay_wire.h"
 #include "guest_addrs.h"
 #include "recomp_types.h"   /* the dispatch table: --mp-cross's stamp */
 
@@ -137,7 +138,8 @@ static const GUID AID_INETW  = { 0xE63232A0, 0x9DBF, 0x11D1, { 0x9C, 0xC1, 0x00,
 
 /* ---- options -------------------------------------------------------------------- */
 static int  g_native;            /* --dplay native */
-static int  g_port = 2300;       /* --mp-port */
+static int  g_port = DPLAY_DEFAULT_PORT;   /* --mp-port or SWGB_PORT_BASE */
+static int  g_port_set;          /* --mp-port was passed explicitly */
 static char g_join[256];         /* --mp-join a,b */
 static int  g_log;               /* --mp-log */
 static int  g_cross;             /* --mp-cross: the stamp is the lift's, so Windows and Linux can meet */
@@ -155,7 +157,16 @@ int dplay_arg(int argc, char** argv, int i) {
 #endif
         return 2;
     }
-    if (!strcmp(argv[i], "--mp-port") && i + 1 < argc) { g_port = atoi(argv[i + 1]); return 2; }
+    if (!strcmp(argv[i], "--mp-port") && i + 1 < argc) {
+        int p = dpw_parse_port(argv[i + 1]);
+        if (!p) {
+            fprintf(stderr, "--mp-port: a whole number from 1 to %d, not \"%s\"\n", DPLAY_MAX_PORT_BASE, argv[i + 1]);
+            exit(1);
+        }
+        g_port = p;
+        g_port_set = 1;
+        return 2;
+    }
     if (!strcmp(argv[i], "--mp-join") && i + 1 < argc) { lstrcpynA(g_join, argv[i + 1], sizeof g_join); return 2; }
     if (!strcmp(argv[i], "--mp-log")) { g_log = 1; return 1; }
     if (!strcmp(argv[i], "--mp-cross")) { g_cross = 1; return 1; }
@@ -193,11 +204,7 @@ static void seen(volatile LONG* c, const char* what, const char* name) {
 /* ---- strings: the game's interface is the Unicode one, and it passes ANSI strings through it
  * ("<name>'s Game" as a WCHAR*). dplayx takes them as WCHARs up to a 0x0000 and hands the same
  * bytes back, so the game reads its own text; so do we. An A interface is handled too. ---- */
-#ifdef SWGB_WIN32HLE
-static int wlen(const WCHAR* s) { return s ? wcslen16(s) : 0; }
-#else
-static int wlen(const WCHAR* s) { return s ? (int)wcslen(s) : 0; }
-#endif
+static int wlen(const WCHAR* s) { return dpw_wlen((const uint16_t*)s); }
 /* a name from the game (WCHAR* or char*) into ours */
 static void name_in(WCHAR* out, int cap, const void* s, int ansi) {
     out[0] = 0;
@@ -253,14 +260,11 @@ typedef struct {
 typedef struct {
     SOCKET s;
     struct sockaddr_in peer;
-    uint8_t* rx;
-    int rxn, rxcap;
+    dpw_rx rx;
     DWORD last_rx, last_tx;
     int dead;
     u_short lport;             /* host: the client's own listening port (host migration) */
 } conn_t;
-
-typedef struct { uint8_t* b; int n, cap; } wbuf;
 
 typedef struct qmsg {
     struct qmsg* next;
@@ -402,57 +406,25 @@ static void sys_sessiondesc(void) {
     if (m) { m->nreloc = 1; m->reloc[0] = 4 + 48; }
 }
 
-/* ---- the wire: [u32 length][u8 type][payload] ---------------------------------- */
-enum { T_HELLO = 1, T_WELCOME, T_CREATE, T_CREATED, T_PADD, T_PDEL, T_DATA, T_SDESC, T_PING, T_DESTROY,
-       T_PEERS, T_REJOIN };
-
-static void wb_put(wbuf* w, const void* p, int n) {
-    if (w->n + n > w->cap) { w->cap = (w->n + n) * 2 + 64; w->b = (uint8_t*)realloc(w->b, w->cap); }
-    memcpy(w->b + w->n, p, n);
-    w->n += n;
-}
-static void wb_u32(wbuf* w, DWORD v) { wb_put(w, &v, 4); }
-static void wb_str(wbuf* w, const WCHAR* s, int has) {
-    DWORD n = has ? (DWORD)wlen(s) : 0xFFFFFFFFu;
-    wb_u32(w, n);
-    if (has) wb_put(w, s, n * 2);
-}
-static void wb_begin(wbuf* w, int type) { w->n = 0; wb_u32(w, 0); uint8_t t = (uint8_t)type; wb_put(w, &t, 1); }
-static void wb_end(wbuf* w) { *(DWORD*)w->b = (DWORD)(w->n - 4); }
-
-typedef struct { const uint8_t* p; int n, bad; } rbuf;
-static DWORD rb_u32(rbuf* r) { DWORD v = 0; if (r->n < 4) { r->bad = 1; return 0; } memcpy(&v, r->p, 4); r->p += 4, r->n -= 4; return v; }
-static void rb_get(rbuf* r, void* out, int n) { if (r->n < n) { r->bad = 1; memset(out, 0, n); return; } memcpy(out, r->p, n); r->p += n, r->n -= n; }
-static int rb_str(rbuf* r, WCHAR* out, int cap) {
-    DWORD n = rb_u32(r);
-    out[0] = 0;
-    if (n == 0xFFFFFFFFu) return 0;
-    if ((int)n * 2 > r->n) { r->bad = 1; return 0; }
-    int k = (int)n < cap - 1 ? (int)n : cap - 1;
-    memcpy(out, r->p, k * 2);
-    out[k] = 0;
-    r->p += n * 2, r->n -= n * 2;
-    return 1;
-}
-
+/* ---- the wire (framing helpers live in dplay_wire.c) ---------------------------- */
 static void wb_sd(wbuf* w) {
     SD2 sd = g_sd;
     sd.lpszSessionName = sd.lpszPassword = NULL;
     wb_put(w, &sd, sizeof sd);
-    wb_str(w, g_sname, 1);
+    wb_str(w, (const uint16_t*)g_sname, 1);
 }
 static void wb_player(wbuf* w, const player_t* p) {
     wb_u32(w, p->id);
     wb_u32(w, p->flags);
-    wb_str(w, p->shortname, p->has_short);
-    wb_str(w, p->longname, p->has_long);
+    wb_str(w, (const uint16_t*)p->shortname, p->has_short);
+    wb_str(w, (const uint16_t*)p->longname, p->has_long);
 }
 static void rb_player(rbuf* r, player_t* p) {
     memset(p, 0, sizeof *p);
     p->id = rb_u32(r);
     p->flags = rb_u32(r);
-    p->has_short = rb_str(r, p->shortname, NAMEN);
-    p->has_long = rb_str(r, p->longname, NAMEN);
+    p->has_short = rb_str(r, (uint16_t*)p->shortname, NAMEN);
+    p->has_long = rb_str(r, (uint16_t*)p->longname, NAMEN);
 }
 
 static int conn_send(conn_t* c, const wbuf* w) {
@@ -757,7 +729,7 @@ static void client_frame(int type, rbuf* r) {
     case T_WELCOME: {
         DWORD ok = rb_u32(r);
         rb_get(r, &g_sd, sizeof g_sd);
-        rb_str(r, g_sname, NAMEN);
+        rb_str(r, (uint16_t*)g_sname, NAMEN);
         DWORD n = rb_u32(r);
         g_npl = 0;
         for (DWORD i = 0; i < n && i < MAXP && !r->bad; i++) { rb_player(r, &g_pl[g_npl]); g_pl[g_npl++].owner = 0; }
@@ -799,7 +771,7 @@ static void client_frame(int type, rbuf* r) {
     }
     case T_SDESC: {
         rb_get(r, &g_sd, sizeof g_sd);
-        rb_str(r, g_sname, NAMEN);
+        rb_str(r, (uint16_t*)g_sname, NAMEN);
         sys_sessiondesc();
         break;
     }
@@ -856,9 +828,7 @@ static void conn_close(int i) {
     if (c->s == INVALID_SOCKET) return;
     closesocket(c->s);
     c->s = INVALID_SOCKET;
-    free(c->rx);
-    c->rx = NULL;
-    c->rxn = c->rxcap = 0;
+    dpw_rx_free(&c->rx);
     if (g_role == 1) {
         LOG("client %d (%s) gone (%.1f s)", i, inet_ntoa(c->peer.sin_addr), secs());
         for (int k = g_npl - 1; k >= 0; k--) if (g_pl[k].owner == i) drop_player(k, 1);
@@ -869,25 +839,21 @@ static void conn_close(int i) {
 
 static void conn_read(int i) {
     conn_t* c = &g_conn[i];
-    if (c->rxcap - c->rxn < 65536) { c->rxcap = c->rxcap * 2 + 65536; c->rx = (uint8_t*)realloc(c->rx, c->rxcap); }
-    int k = recv(c->s, (char*)c->rx + c->rxn, c->rxcap - c->rxn, 0);
+    uint8_t* dst = dpw_rx_reserve(&c->rx, 65536);
+    if (!dst) { conn_close(i); return; }
+    int k = recv(c->s, (char*)dst, c->rx.cap - c->rx.n, 0);
     if (k <= 0) { conn_close(i); return; }
-    c->rxn += k;
+    c->rx.n += k;
     c->last_rx = GetTickCount();
-    int off = 0;
-    while (c->rxn - off >= 5) {
-        DWORD len;
-        memcpy(&len, c->rx + off, 4);
-        if (len > (16u << 20) || len < 1) { LOG("a bad frame (%lu bytes): closing", len); conn_close(i); return; }
-        if (c->rxn - off < 4 + (int)len) break;
-        rbuf r = { c->rx + off + 5, (int)len - 1, 0 };
-        int type = c->rx[off + 4];
+    int type = 0, got;
+    rbuf r;
+    uint32_t bad_len = 0;
+    while ((got = dpw_rx_next(&c->rx, &type, &r, &bad_len)) > 0) {
         if (g_role == 1 || i > 0) host_frame(i, type, &r); else client_frame(type, &r);   /* i > 0 on a client: a peer back after a migration */
         if (c->s == INVALID_SOCKET) return;
-        off += 4 + (int)len;
     }
-    memmove(c->rx, c->rx + off, c->rxn - off);
-    c->rxn -= off;
+    if (got < 0) { LOG("a bad frame (%lu bytes): closing", (unsigned long)bad_len); conn_close(i); return; }
+    dpw_rx_compact(&c->rx);
 }
 
 /* the UDP probe ("SWGBDPE1" + the application's GUID) and the answer ("SWGBDPS1" + TCP port + session) */
@@ -896,16 +862,15 @@ static void disc_read(void) {
     struct sockaddr_in from;
     sock_len fl = sizeof from;
     int k = recvfrom(g_disc, (char*)b, sizeof b, 0, (struct sockaddr*)&from, &fl);
-    if (k < 8 + 16 || memcmp(b, "SWGBDPE1", 8)) return;
-    GUID app, zero = { 0 };
-    memcpy(&app, b + 8, 16);
-    if (!IsEqualGUID(&app, &zero) && !IsEqualGUID(&app, &g_sd.guidApplication)) return;
+    GUID app;
+    if (!dpw_probe_parse(b, k, &app)) return;
+    if (!dpw_probe_matches(&app, &g_sd.guidApplication)) return;
+    SD2 sd = g_sd;
+    sd.lpszSessionName = sd.lpszPassword = NULL;
     wbuf w = { 0 };
-    wb_put(&w, "SWGBDPS1", 8);
-    wb_u32(&w, (DWORD)g_tcp_port);
-    wb_sd(&w);
-    sendto(g_disc, (const char*)w.b, w.n, 0, (struct sockaddr*)&from, sizeof from);
-    free(w.b);
+    if (dpw_reply_build(&w, (uint32_t)g_tcp_port, &sd, (int)sizeof sd, (const uint16_t*)g_sname))
+        sendto(g_disc, (const char*)w.b, w.n, 0, (struct sockaddr*)&from, sizeof from);
+    wb_free(&w);
     VLOG("answered a probe from %s:%u", inet_ntoa(from.sin_addr), ntohs(from.sin_port));
 }
 
@@ -914,14 +879,10 @@ static void enum_read(void) {
     struct sockaddr_in from;
     sock_len fl = sizeof from;
     int k = recvfrom(g_enum, (char*)b, sizeof b, 0, (struct sockaddr*)&from, &fl);
-    if (k < 12 || memcmp(b, "SWGBDPS1", 8)) return;
-    rbuf r = { b + 8, k - 8, 0 };
     found_t f;
     memset(&f, 0, sizeof f);
-    DWORD port = rb_u32(&r);
-    rb_get(&r, &f.sd, sizeof f.sd);
-    rb_str(&r, f.name, NAMEN);
-    if (r.bad) return;
+    uint32_t port = 0;
+    if (!dpw_reply_parse(b, k, &port, &f.sd, (int)sizeof f.sd, (uint16_t*)f.name, NAMEN)) return;
     f.inst = f.sd.guidInstance;
     f.addr = from;
     f.addr.sin_port = htons((u_short)port);
@@ -933,7 +894,7 @@ static void enum_read(void) {
         g_found[i] = f;
     } else if (g_nfound < 16) {
         g_found[g_nfound++] = f;
-        LOG("found \"%s\" at %s:%lu (%lu/%lu players)", u8(f.name), inet_ntoa(from.sin_addr), port, f.sd.dwCurrentPlayers, f.sd.dwMaxPlayers);
+        LOG("found \"%s\" at %s:%lu (%lu/%lu players)", u8(f.name), inet_ntoa(from.sin_addr), (unsigned long)port, f.sd.dwCurrentPlayers, f.sd.dwMaxPlayers);
     }
 }
 
@@ -942,10 +903,8 @@ static void enum_read(void) {
  * from +0x38 (the `this` of sub_00448EF0): per player and turn, the world time and the checksums its out-of-sync check
  * (sub_00440260, "SaveGameChecksum: %ld, Me: %ld, oosWorldTime") compares between players.
  * Each record is printed once it has held still for a second ("[sync] slot: nine words"):
- * tools/mp_sync.py matches the records two logs share and reports any that differ. */
-#define SYNC_N 54
-static uint32_t g_sync_prev[SYNC_N][9], g_sync_logged[SYNC_N][9];
-static LONG64 g_sync_lines;
+ * tools/mp_pair.py matches the records two logs share and reports any that differ. */
+static dpw_sync g_sync;
 #ifdef SWGB_WIN32HLE
 /* sync_sample holds the machine (net_thread), so the game frees nothing meanwhile */
 static uint32_t peek32(uint32_t a) { return a >= 0x10000 && a < 0xC0000000u ? MEM32(a) : 0; }
@@ -957,16 +916,14 @@ static uint32_t peek32(uint32_t a) {
 static void sync_sample(void) {
     uint32_t comm = peek32(G_COMM), t = comm ? peek32(comm + 0x1600) : 0;
     if (!t) return;
-    for (int j = 0; j < SYNC_N; j++) {
-        uint32_t cur[9], any = 0;
-        for (int k = 0; k < 9; k++) any |= cur[k] = peek32(t + 0x38 + j * 36 + k * 4);
-        if (any && !memcmp(cur, g_sync_prev[j], sizeof cur) && memcmp(cur, g_sync_logged[j], sizeof cur)) {
-            printf("[sync] %2d: %08X %08X %08X %08X %08X %08X %08X %08X %08X\n", j,
-                   cur[0], cur[1], cur[2], cur[3], cur[4], cur[5], cur[6], cur[7], cur[8]);
-            memcpy(g_sync_logged[j], cur, sizeof cur);
-            g_sync_lines++;
+    for (int j = 0; j < DPLAY_SYNC_SLOTS; j++) {
+        uint32_t cur[DPLAY_SYNC_WORDS];
+        for (int k = 0; k < DPLAY_SYNC_WORDS; k++) cur[k] = peek32(t + 0x38 + j * 36 + k * 4);
+        if (dpw_sync_step(&g_sync, j, cur)) {
+            char line[160];
+            dpw_sync_format(j, cur, line, sizeof line);
+            puts(line);
         }
-        memcpy(g_sync_prev[j], cur, sizeof cur);
     }
 }
 
@@ -1078,7 +1035,7 @@ static void net_stop(void) {
     CloseHandle(g_thread);
     g_thread = NULL;
     lock();
-    for (int i = 0; i < g_nconn; i++) if (g_conn[i].s != INVALID_SOCKET) { closesocket(g_conn[i].s); g_conn[i].s = INVALID_SOCKET; free(g_conn[i].rx); g_conn[i].rx = NULL; }
+    for (int i = 0; i < g_nconn; i++) if (g_conn[i].s != INVALID_SOCKET) { closesocket(g_conn[i].s); g_conn[i].s = INVALID_SOCKET; dpw_rx_free(&g_conn[i].rx); }
     g_nconn = 0;
     if (g_listen != INVALID_SOCKET) { closesocket(g_listen); g_listen = INVALID_SOCKET; }
     if (g_plisten != INVALID_SOCKET) { closesocket(g_plisten); g_plisten = INVALID_SOCKET; }
@@ -1106,10 +1063,9 @@ static int enum_socket(void) {
 }
 
 static void probe_to(uint32_t ip_net, const GUID* app) {
-    uint8_t b[24];
-    memcpy(b, "SWGBDPE1", 8);
-    memcpy(b + 8, app, 16);
-    for (int k = 0; k < 4; k++) {   /* a second host on one machine takes the next port */
+    uint8_t b[DPLAY_PROBE_BYTES];
+    dpw_probe_build(b, app);
+    for (int k = 0; k < DPLAY_PORT_SPAN; k++) {   /* a second host on one machine takes the next port */
         struct sockaddr_in a = { AF_INET };
         a.sin_addr.s_addr = ip_net;
         a.sin_port = htons((u_short)(g_port + k));
@@ -1507,7 +1463,7 @@ static HRESULT __stdcall dp_Open(dpobj* o, SD2* sd, DWORD flags) {
     if (flags & DPOPEN_CREATE) {
         SOCKET ls = INVALID_SOCKET, ds = INVALID_SOCKET;
         int port = 0;
-        for (int k = 0; k < 4 && ls == INVALID_SOCKET; k++) {   /* a second host on this machine: the next port */
+        for (int k = 0; k < DPLAY_PORT_SPAN && ls == INVALID_SOCKET; k++) {   /* a second host on this machine: the next port */
             struct sockaddr_in a = { AF_INET };
             a.sin_port = htons((u_short)(g_port + k));
             SOCKET t = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -1522,7 +1478,7 @@ static HRESULT __stdcall dp_Open(dpobj* o, SD2* sd, DWORD flags) {
                 ls = t, ds = u, port = g_port + k;
             } else { closesocket(t); closesocket(u); }
         }
-        if (ls == INVALID_SOCKET) { LOG("Open(CREATE): ports %d-%d are all taken", g_port, g_port + 3); return DPERR_GENERIC; }
+        if (ls == INVALID_SOCKET) { LOG("Open(CREATE): ports %d-%d are all taken", g_port, g_port + DPLAY_PORT_SPAN - 1); return DPERR_GENERIC; }
         lock();
         g_sd = *sd;
         g_sd.dwSize = sizeof g_sd;
@@ -2103,6 +2059,12 @@ static uint32_t create_dpl(const uint8_t* iid, uint32_t* out) {
 
 void dplay_init(void) {
     if (g_native) { LOG("Windows' DirectPlay (--dplay native)"); return; }
+    if (!g_port_set) {
+        const char* env = getenv("SWGB_PORT_BASE");
+        g_port = dpw_resolve_port(0, env);
+        if (env && *env && !dpw_parse_port(env))
+            LOG("ignoring invalid SWGB_PORT_BASE=\"%s\" (expected 1..%d); using %d", env, DPLAY_MAX_PORT_BASE, g_port);
+    }
 #ifdef SWGB_WIN32HLE
     static const win32hle_shim dp_names[] = { DP_METHODS(SHIM_DP) { 0, 0 } };
     static const win32hle_shim dp1_names[] = { DP1_METHODS(SHIM_DP1) { 0, 0 } };
@@ -2179,5 +2141,5 @@ void dplay_init(void) {
 void dplay_finish(void) {
     if (g_native || !g_inited) return;
     if (g_sent_msgs || g_recv_msgs)
-        LOG("sent %lld messages (%lld bytes), received %lld (%lld bytes); %lld sync records logged", g_sent_msgs, g_sent_bytes, g_recv_msgs, g_recv_bytes, g_sync_lines);
+        LOG("sent %lld messages (%lld bytes), received %lld (%lld bytes); %lld sync records logged", g_sent_msgs, g_sent_bytes, g_recv_msgs, g_recv_bytes, (long long)g_sync.lines);
 }

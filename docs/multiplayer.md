@@ -9,7 +9,7 @@ Campaigns. Results are under Tests below.
 ```
 build\swgbrecomp.exe --run                       the host's DirectPlay (the default)
 build\swgbrecomp.exe --run --dplay native        Windows' DirectPlay (dplayx), as before
-build\swgbrecomp.exe --run --mp-port 2400        the port: TCP and UDP, 2400-2403 (default 2300)
+build\swgbrecomp.exe --run --mp-port 2400        the port: TCP and UDP, 2400-2403 (default SWGB_PORT_BASE or 2300)
 build\swgbrecomp.exe --run --mp-join 192.168.1.7 also look for games at this address (or a name; commas between)
 build\swgbrecomp.exe --run --mp-log              every probe answered, and more
 build\swgbrecomp.exe --run --mp-cross            the lift's build stamp: a Windows and a Linux host meet
@@ -131,10 +131,15 @@ Playing against the original needs (a) on both sides plus everything in
   `Close`. Clone Campaigns asks for the list only every five seconds or so,
   and a session is listed for four seconds after its last answer, so probing
   only inside `EnumSessions` made its game blink in and out of the list.
-- **Ports.** The host listens on TCP and UDP 2300 (the next free of
-  2300-2303, so a second host on one machine works). Each client connects from
+- **Ports.** The host listens on TCP and UDP 2300 by default, or `--mp-port` /
+  `SWGB_PORT_BASE` (the next free of its 4-port span `N..N+3`, so a second host
+  on one machine works). Each client connects from
   an ephemeral port and listens on one more, any free TCP port, for a host
   migration (below). No port in WSL's ephemeral range is needed.
+- **Wire framing and `[sync]` tracking** (`src/runtime/dplay_wire.c`, unit-tested
+  in `tests/unit/dplay_wire_test.c`): frame encoding/decoding, TCP stream
+  fragmentation/reassembly, UDP discovery packets, port resolution, and
+  `[sync]` checkpoint stability/comparison helpers.
 - **Players and system messages.** The host numbers players. Joins and
   leaves reach the other processes as `DPSYS_CREATEPLAYERORGROUP` /
   `DPSYS_DESTROYPLAYERORGROUP`, with the names inside the message as dplayx
@@ -405,7 +410,7 @@ which is any free one; with a host on Windows that is not an issue.)
 ```
 py -3 tools\mp_pair.py [--players 2-4] [--minutes 20] [--activity idle|habits|busy] [--seed S] [--cc]
                        [--chat] [--drop WHO@MIN] [--quit WHO@MIN] [--resign WHO@MIN]
-                       [--save MIN [--restore]] [--wsl WHO] [--run [WHO=]EXE ...] [--host-arg WHO=SWITCHES ...] [--game DIR] [--out DIR] [--port N]
+                       [--save MIN [--restore]] [--wsl WHO] [--run [WHO=]EXE ...] [--host-arg WHO=SWITCHES ...] [--game DIR] [--out DIR] [--port-base N]
 ```
 
 Headless `--multi` runs over loopback, players a, b, c, d. A creates; the

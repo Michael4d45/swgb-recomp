@@ -1,7 +1,8 @@
 # L0, the unit level of tools/test.py (docs/testing.md, "Test levels"): the host's C units
-# and the tools' own tests; and both hosts compiled, so a bad merge of a host source fails
-# here. No game files and no lift: nothing of the game is ever downloaded, built or
-# uploaded here. Only pcrecomp is needed (public), at the commit tools/pcrecomp_pin.sh names.
+# (built via CMake/CTest in tests/CMakeLists.txt) and the tools' own tests; and both hosts
+# compiled, so a bad merge of a host source fails here. No game files and no lift: nothing of
+# the game is ever downloaded, built or uploaded here. Only pcrecomp is needed (public), at the
+# commit tools/pcrecomp_pin.sh names.
 name: unit
 
 on:
@@ -25,17 +26,65 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
       - name: no machine paths (X:\...) in the code
         run: python tools/machine_paths.py
       - run: python -m pip install --quiet numpy pillow
+      - name: build CMake unit tests
+        shell: bash
+        run: |
+          py_exe=$(python -c "import sys; print(sys.executable.replace('\\\\', '/'))")
+          cmake -S . -B build-units -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSWGB_BUILD_HOSTS=OFF -DPCRECOMP=pcrecomp "-DPython3_EXECUTABLE=$py_exe"
+          cmake --build build-units
+      - name: ctest
+        run: ctest --test-dir build-units --output-on-failure
       - name: tools/test.py --level unit
-        run: python tools/test.py --level unit --pcrecomp pcrecomp --results test-results
+        run: python tools/test.py --level unit --build build-units --pcrecomp pcrecomp --results test-results
       - name: the report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: unit-results
           # the units' logs and report only: the level makes no game pictures
+          path: |
+            test-results/summary.json
+            test-results/report.md
+            test-results/report.html
+            test-results/*/*.log
+
+  linux-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: pcrecomp, at tools/pcrecomp_pin.sh's commit
+        run: sh tools/pcrecomp_pin.sh fetch pcrecomp
+      - name: the i386 toolchain
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -q
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            clang gcc-multilib ninja-build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet numpy pillow
+      - name: build CMake unit tests
+        run: |
+          py_exe=$(python3 -c "import sys; print(sys.executable)")
+          cmake -S . -B build-units -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/linux-i386.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSWGB_BUILD_HOSTS=OFF -DPCRECOMP=pcrecomp "-DPython3_EXECUTABLE=$py_exe"
+          cmake --build build-units
+      - name: ctest
+        run: ctest --test-dir build-units --output-on-failure
+      - name: tools/test.py --level unit
+        run: python3 tools/test.py --level unit --build build-units --pcrecomp pcrecomp --results test-results
+      - name: the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-unit-results
           path: |
             test-results/summary.json
             test-results/report.md

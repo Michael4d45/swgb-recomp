@@ -358,7 +358,11 @@ static void test_no_disc(void) {
 int main(int argc, char** argv) {
     (void)argc;
     setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef SWGB_TEST_DATA_DIR
+    snprintf(g_fixture, sizeof g_fixture, "%s/tone.ogg", SWGB_TEST_DATA_DIR);
+#else
     here(__FILE__, g_fixture, sizeof g_fixture, "../data/tone.ogg");
+#endif
     here(argv[0], g_disc, sizeof g_disc, "cdaudio_disc");
     test_decode();
     if (g_full) {

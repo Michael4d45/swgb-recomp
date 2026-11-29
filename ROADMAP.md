@@ -76,11 +76,9 @@ the page with its details.
   without `dplayx.dll` on disk; playing the original exe
   ([multiplayer.md](docs/multiplayer.md#whats-left)).
 - **Tests and tools** (deferred from the 2026-11-27 code review):
-  split `tools/test.py` into modules and build the C units with CMake and
-  `ctest`; scripted runs waiting on `--keys on:NAME` instead of fixed
-  load times; a CI check for a helper defined twice; a test that diffs
-  each host's flags against its usage text. netlab QA on a test VM (it
-  reports SKIP without game data).
+  a CI check for a helper defined twice; a test that diffs each host's flags
+  against its usage text. netlab QA on a test VM (it reports SKIP without game
+  data).
 
 ## Out of scope
 

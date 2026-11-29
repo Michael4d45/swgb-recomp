@@ -12,6 +12,10 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 set(PCRECOMP "${CMAKE_SOURCE_DIR}/../pcrecomp" CACHE PATH "pcrecomp checkout")
+option(SWGB_BUILD_HOSTS "Build swgbrecomp / swgbrecomp_cc host executables" ON)
+option(SWGB_BUILD_TESTS "Build unit test targets" ON)
+
+if(SWGB_BUILD_HOSTS)
 set(GEN_DIR "${CMAKE_SOURCE_DIR}/src/recomp/gen" CACHE PATH "the lifted C (run_lift.py's output)")
 # As on Windows, a worktree may link a lift built elsewhere (libswgb_gen.a of
 # a build with the same memory model) instead of compiling GEN_DIR again.
@@ -115,6 +119,7 @@ add_executable(swgb
   src/runtime/smooth.c
   src/runtime/faststart.c
   src/runtime/dplay.c
+  src/runtime/dplay_wire.c
   src/runtime/inflate.c
   src/runtime/cdaudio.c
   third_party/miniz/miniz.c
@@ -198,4 +203,10 @@ if(SWGB_CC_GEN_LIB OR CC_GEN_SOURCES)
     target_link_libraries(swgb_cc PRIVATE PkgConfig::FFMPEG)
   endif()
   set_target_properties(swgb_cc PROPERTIES OUTPUT_NAME swgbrecomp_cc)
+endif()
+endif()
+
+if(SWGB_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
 endif()

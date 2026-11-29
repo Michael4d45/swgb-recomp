@@ -4,7 +4,7 @@
                             [--chat] [--drop WHO@MIN] [--quit WHO@MIN] [--resign WHO@MIN]
                             [--save MIN [--restore]] [--wsl WHO]
                             [--run [WHO=]EXE ...] [--host-arg WHO=ARGS ...]
-                            [--exe GUEST] [--game DIR] [--out DIR] [--port N]
+                            [--exe GUEST] [--game DIR] [--out DIR] [--port-base N]
 
 --cc plays Clone Campaigns (swgbrecomp_cc.exe, battlegrounds_x1.exe): the main menu's Multiplayer
 button and the Multiplayer screen's Create (beside a Restore) are elsewhere.
@@ -621,7 +621,7 @@ def play(args, phase=''):
                 problems.append('%s did not move to the new host' % w)
     first = {w: next(((r[1], r[2]) for _, r in recs[w]), None) for w in procs}
     summary = {
-        'phase': phase or 'game', 'players': n, 'exit': rc, 'wsl': sorted(args.wsl),
+        'phase': phase or 'game', 'players': n, 'port': args.port, 'exit': rc, 'wsl': sorted(args.wsl),
         'hosts': {w: args.runs[w] for w in procs},
         'switches': {w: ' '.join(args.host_args[w]) for w in procs},
         'sync_records': dict({w: len(r) for w, r in recs.items()}, shared=len(shared), differ=len(bad)),
@@ -647,6 +647,29 @@ def who_at(s):
     return (w, float(m))
 
 
+DEFAULT_PORT_BASE = 2300
+MAX_PORT_BASE = 65532
+
+
+def resolve_port(cli_port=None, env=os.environ, default=DEFAULT_PORT_BASE):
+    """Resolve base UDP/TCP port: explicit CLI --port/--port-base > SWGB_PORT_BASE > default."""
+    if cli_port is not None:
+        port = int(cli_port)
+        src = '--port-base'
+    else:
+        raw = env.get('SWGB_PORT_BASE')
+        if raw is None or not str(raw).strip():
+            return default
+        try:
+            port = int(str(raw).strip())
+        except ValueError as exc:
+            raise ValueError('SWGB_PORT_BASE must be an integer 1..%d, not %r' % (MAX_PORT_BASE, raw)) from exc
+        src = 'SWGB_PORT_BASE'
+    if not 1 <= port <= MAX_PORT_BASE:
+        raise ValueError('%s must be in 1..%d (got %d)' % (src, MAX_PORT_BASE, port))
+    return port
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--players', type=int, default=2, choices=[2, 3, 4])
@@ -669,8 +692,13 @@ def main():
     ap.add_argument('--game', default=None,
                     help='A\'s game folder (default: GAMES/multiplayer-base or -cc); made when missing')
     ap.add_argument('--out', default=None)
-    ap.add_argument('--port', type=int, default=2300)
+    ap.add_argument('--port', '--port-base', dest='port', type=int, default=None,
+                    help='base UDP/TCP port (4 ports used; default: SWGB_PORT_BASE or %d)' % DEFAULT_PORT_BASE)
     args = ap.parse_args()
+    try:
+        args.port = resolve_port(args.port)
+    except ValueError as exc:
+        ap.error(str(exc))
     if args.restore and args.save is None:
         ap.error('--restore needs --save')
     if args.drop and args.quit:
