@@ -100,23 +100,44 @@ static void scale_row(uint32_t* d, const uint32_t* s, const scaler_axis_t* ax) {
     }
 }
 
-/* Source rows [y0, y1) of the frame -> sc->src (0x00RRGGBB). */
-static void convert(scaler_t* sc, const uint8_t* bits, int w, int pitch, int bpp, int y0, int y1) {
-    for (int y = y0; y < y1; y++) {
-        const uint8_t* s = bits + (size_t)y * pitch;
-        uint32_t* o = sc->src + (size_t)y * w;
-        if (bpp == 8) for (int x = 0; x < w; x++) o[x] = sc->lut[s[x]];
-        else if (bpp == 32) memcpy(o, s, (size_t)w * 4);
-        else for (int x = 0; x < w; x++) {
+/* One source row of the frame -> 0x00RRGGBB. */
+static void convert_row(const scaler_t* sc, const uint8_t* s, uint32_t* o, int w, int bpp) {
+    if (bpp == 8) {
+        const uint32_t* lut = sc->lut;
+        for (int x = 0; x < w; x++) o[x] = lut[s[x]];
+    } else if (bpp == 32) {
+        memcpy(o, s, (size_t)w * 4);
+    } else {
+        for (int x = 0; x < w; x++) {
             uint32_t v = ((const uint16_t*)s)[x], r = v >> 11, g = (v >> 5) & 63, b = v & 31;
             o[x] = ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
         }
     }
 }
 
+/* Append dirty picture row y to coalesced [y0, y1) upload bands. Small gaps
+ * are merged so nearby sprites do not multiply GDI/D3D uploads; exceeding cap
+ * sets *overflow so the caller collapses to [0, dh) without re-converting
+ * unchanged interior rows. */
+static inline void band_add(scaler_band_t* bands, int cap, int* n, int* overflow, int y) {
+    if (*overflow) return;
+    if (cap <= 0) { *overflow = 1; return; }
+    if (*n > 0 && y - bands[*n - 1].y1 < SCALER_BAND_GAP) {
+        bands[*n - 1].y1 = y + 1;
+        return;
+    }
+    if (*n < cap) {
+        bands[*n].y0 = y;
+        bands[*n].y1 = y + 1;
+        (*n)++;
+    } else {
+        *overflow = 1;
+    }
+}
+
 int scaler_run(scaler_t* sc, const uint8_t* bits, int w, int h, int pitch, int bpp, const PALETTEENTRY* pal,
-               int dw, int dh, int mode, int force, int* out_y0, int* out_y1) {
-    *out_y0 = *out_y1 = 0;
+               int dw, int dh, int mode, int force, scaler_band_t* bands, int max_bands, int* nbands) {
+    if (nbands) *nbands = 0;
     if ((bpp != 8 && bpp != 16 && bpp != 32) || w <= 0 || h <= 0 || dw <= 0 || dh <= 0) return 0;
     size_t row = (size_t)w * (bpp / 8);
     int fresh = force || w != sc->w || h != sc->h || bpp != sc->bpp || dw != sc->dw || dh != sc->dh || mode != sc->mode;
@@ -138,43 +159,92 @@ int scaler_run(scaler_t* sc, const uint8_t* bits, int w, int h, int pitch, int b
         if (!sc->one) {
             axis_build(&sc->ax, dw, w, mode);
             axis_build(&sc->ay, dh, h, mode);
+            sc->dirty = (uint8_t*)grow(sc->dirty, &sc->dirty_cap, (size_t)h);
             sc->rows = (uint32_t*)grow(sc->rows, &sc->rows_cap, (size_t)dw * h * 4);
             sc->img = (uint32_t*)grow(sc->img, &sc->img_cap, (size_t)dw * dh * 4);
-            if (!sc->ax.cap || !sc->ay.cap || !sc->rows || !sc->img) { sc->w = 0; return 0; }
+            if (!sc->ax.cap || !sc->ay.cap || !sc->dirty || !sc->rows || !sc->img) { sc->w = 0; return 0; }
         }
     }
 
-    /* the changed source rows: [y0, y1) */
-    int y0 = h, y1 = 0;
+    int cap = bands && max_bands > 0 ? max_bands : 0;
+    if (fresh) {
+        for (int y = 0; y < h; y++) {
+            const uint8_t* s = bits + (size_t)y * pitch;
+            uint32_t* o = sc->src + (size_t)y * w;
+            memcpy(sc->prev + (size_t)y * row, s, row);
+            convert_row(sc, s, o, w, bpp);
+            if (!sc->one) scale_row(sc->rows + (size_t)y * dw, o, &sc->ax);
+        }
+        if (!sc->one) {
+            for (int y = 0; y < dh; y++) {
+                uint32_t wy = (uint32_t)sc->ay.w[y];
+                const uint32_t* r0 = sc->rows + (size_t)sc->ay.i0[y] * dw;
+                const uint32_t* r1 = sc->rows + (size_t)sc->ay.i1[y] * dw;
+                uint32_t* o = sc->img + (size_t)y * dw;
+                if (!wy) memcpy(o, r0, (size_t)dw * 4);
+                else if (wy == 256) memcpy(o, r1, (size_t)dw * 4);
+                else blend_row(o, r0, r1, dw, wy);
+            }
+        }
+        if (cap) { bands[0].y0 = 0; bands[0].y1 = dh; }
+        if (nbands) *nbands = 1;
+        return 1;
+    }
+
+    /* Convert each changed row immediately while it is still hot in cache from
+     * memcmp; unchanged interior rows are never converted, scaled or uploaded. */
+    int n = 0, overflow = 0;
+    if (sc->one) {
+        for (int y = 0; y < h; y++) {
+            const uint8_t* s = bits + (size_t)y * pitch;
+            uint8_t* p = sc->prev + (size_t)y * row;
+            if (!memcmp(s, p, row)) continue;
+            memcpy(p, s, row);
+            convert_row(sc, s, sc->src + (size_t)y * w, w, bpp);
+            band_add(bands, cap, &n, &overflow, y);
+        }
+        if (overflow) {
+            if (cap) { bands[0].y0 = 0; bands[0].y1 = dh; }
+            n = 1;
+        }
+        if (nbands) *nbands = n;
+        return 1;
+    }
+
+    int any = 0;
+    memset(sc->dirty, 0, (size_t)h);
     for (int y = 0; y < h; y++) {
         const uint8_t* s = bits + (size_t)y * pitch;
         uint8_t* p = sc->prev + (size_t)y * row;
-        if (!fresh && !memcmp(s, p, row)) continue;
+        if (!memcmp(s, p, row)) continue;
         memcpy(p, s, row);
-        if (y < y0) y0 = y;
-        y1 = y + 1;
+        uint32_t* o = sc->src + (size_t)y * w;
+        convert_row(sc, s, o, w, bpp);
+        scale_row(sc->rows + (size_t)y * dw, o, &sc->ax);
+        sc->dirty[y] = 1;
+        any = 1;
     }
-    if (y0 >= y1) return 1;   /* nothing new */
-    convert(sc, bits, w, pitch, bpp, y0, y1);
-    if (sc->one) { *out_y0 = y0; *out_y1 = y1; return 1; }
+    if (!any) return 1;   /* nothing new */
 
-    /* across, the changed source rows */
-    for (int y = y0; y < y1; y++) scale_row(sc->rows + (size_t)y * dw, sc->src + (size_t)y * w, &sc->ax);
-    /* down: the picture rows that read any of them (i0 and i1 rise with the row) */
-    int d0 = 0, d1 = dh;
-    while (d0 < dh && sc->ay.i1[d0] < y0) d0++;
-    while (d1 > d0 && sc->ay.i0[d1 - 1] >= y1) d1--;
-    for (int y = d0; y < d1; y++) {
+    /* Down: only picture rows whose vertical filter taps touch a changed source row. */
+    for (int y = 0; y < dh; y++) {
+        int i0 = sc->ay.i0[y], i1 = sc->ay.i1[y];
         uint32_t wy = (uint32_t)sc->ay.w[y];
-        const uint32_t* r0 = sc->rows + (size_t)sc->ay.i0[y] * dw;
-        const uint32_t* r1 = sc->rows + (size_t)sc->ay.i1[y] * dw;
+        int hit = !wy ? sc->dirty[i0] : wy == 256 ? sc->dirty[i1] : (sc->dirty[i0] | sc->dirty[i1]);
+        if (!hit) continue;
+        const uint32_t* r0 = sc->rows + (size_t)i0 * dw;
+        const uint32_t* r1 = sc->rows + (size_t)i1 * dw;
         uint32_t* o = sc->img + (size_t)y * dw;
         if (!wy) memcpy(o, r0, (size_t)dw * 4);
         else if (wy == 256) memcpy(o, r1, (size_t)dw * 4);
         else blend_row(o, r0, r1, dw, wy);
+        band_add(bands, cap, &n, &overflow, y);
     }
-    *out_y0 = d0;
-    *out_y1 = d1;
+    if (overflow) {
+        if (cap) { bands[0].y0 = 0; bands[0].y1 = dh; }
+        n = 1;
+    }
+    if (nbands) *nbands = n;
     return 1;
 }
 

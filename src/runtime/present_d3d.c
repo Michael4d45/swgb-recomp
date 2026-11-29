@@ -187,8 +187,8 @@ int present_d3d_ready(HWND wnd) {
     return present_d3d_enabled && !g_failed && wnd && (!g_wnd || g_wnd == wnd);
 }
 
-int present_d3d_draw(HWND wnd, const uint32_t* pic, int w, int h, int y0, int y1, int cw, int ch, const RECT* r,
-                     int filter, int full) {
+int present_d3d_draw(HWND wnd, const uint32_t* pic, int w, int h, const scaler_band_t* bands, int nbands,
+                     int cw, int ch, const RECT* r, int filter, int full) {
     HRESULT hr;
     if (!present_d3d_ready(wnd)) return 0;
     if (!g_dev && !init(wnd, cw, ch)) return 0;
@@ -203,12 +203,20 @@ int present_d3d_draw(HWND wnd, const uint32_t* pic, int w, int h, int y0, int y1
     }
     if (w != g_tw || h != g_th) {
         if (!make_texture(w, h)) return 0;
-        y0 = 0; y1 = h;
+        full = 1;
     }
-    if (full) { y0 = 0; y1 = h; }
-    if (y0 < y1) {
-        D3D11_BOX box = { 0, (UINT)y0, 0, (UINT)w, (UINT)y1, 1 };
-        ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource*)g_tex, 0, &box, pic + (size_t)y0 * w, w * 4, 0);
+    if (full) {
+        D3D11_BOX box = { 0, 0, 0, (UINT)w, (UINT)h, 1 };
+        ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource*)g_tex, 0, &box, pic, w * 4, 0);
+    } else {
+        for (int i = 0; i < nbands; i++) {
+            int y0 = bands[i].y0, y1 = bands[i].y1;
+            if (y0 < y1) {
+                D3D11_BOX box = { 0, (UINT)y0, 0, (UINT)w, (UINT)y1, 1 };
+                ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource*)g_tex, 0, &box,
+                                                      pic + (size_t)y0 * w, w * 4, 0);
+            }
+        }
     }
     float black[4] = { 0, 0, 0, 1 };
     int dw = r->right - r->left, dh = r->bottom - r->top;
