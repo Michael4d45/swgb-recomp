@@ -28,7 +28,8 @@ v1.1, 800x600x8, on 2026-11-21.
   positions, so at 120 frames a second a walking unit moves a pixel or so
   every frame instead of 3-7 pixels every sixth. Only the place a sprite is
   drawn changes, never the game's state: a multiplayer game with `--smooth`
-  on one side only stays in sync. Off by default ([below](#--smooth-drawn-between-steps)).
+  on one side only stays in sync. Off by default; **`Alt+F11`** toggles it
+  live at run time on both Windows and Linux ([below](#--smooth-drawn-between-steps)).
 
 ## How a frame is made
 
@@ -251,10 +252,31 @@ without), 2026-11-26: both ran to their watchdog, no out-of-sync message,
 86 sync records in each log over 43 turns, **all 86 the same**. The sync
 records are the game's own checksums of the world, compared turn by turn.
 
-**CPU.** `--fps 120 --profile`, the same skirmish: the game thread 15% of
-a core with and without; the hook (`smooth_lookup`, `entry`, `offset_for`,
-`draw`) 0.5% of the game thread's samples in game, under 0.1% of a core.
-Without `--smooth` the host does not ask it at all (`smooth_hooked`).
+**CPU and live toggle (`Alt+F11`).** `--fps 120 --profile`, the same skirmish:
+the game thread 15% of a core with and without; the hook (`smooth_lookup`,
+`entry`, `offset_for`, `draw`) 0.5% of the game thread's samples in game,
+under 0.1% of a core.
+
+`Alt+F11` calls `smooth_toggle()` at run time on both Windows (`host.c`,
+`WM_SYSKEYDOWN` `VK_F11`) and native Linux (`src/linux/main.c` via
+`hle_screen_key_hook` ahead of `win32hle`'s plain `F11` fullscreen, and
+`src/linux/shims.c` `s_game_proc` for scripted `--keys alt+f11`), printing
+`[smooth] on` or `[smooth] off` and dropping stale per-object history
+(`g_world = 0`) when re-enabling so units never jump from positions recorded
+before it was turned off.
+- **Windows (`native32`):** `recomp_lookup_manual` runs before `resolve_cached`
+  and checks `smooth_hooked` (`smooth_on || g_log != NULL`). While disabled
+  (and without `SWGB_SMOOTH_LOG`), `smooth_hooked` is `0`, `smooth_lookup` is
+  never called, and the hook costs zero CPU.
+- **Native Linux/macOS (`win32hle`):** with `SWGB_FAST_ICALLS=ON` (the default),
+  `RECOMP_RESOLVE_CACHE` and `RECOMP_ICALL_SITE_CACHE` permanently cache the
+  first target resolved at each indirect call site (a function-local static
+  inside `sub_00496470`). Keeping `smooth_lookup` armed on cached-site builds
+  lets `Alt+F11` enable interpolation after sites are cached; while disabled,
+  `draw()` immediately tail-calls the original draw function on its first
+  predicted branch (`if ((!smooth_on && !g_log) || ...)`), costing negligible
+  CPU (~2–3 cycles per drawn object, well under 0.01% of a core). With
+  `SWGB_FAST_ICALLS=OFF`, `hle_lookup_manual_hook` toggles lazily like Windows.
 
 `tests/unit/smooth_test.c` (`test.py`'s `unit/smooth`, `unit/smooth_cc`)
 compiles `smooth.c` with a fake clock and fake game objects: a walk at 5,
@@ -262,10 +284,86 @@ compiles `smooth.c` with a fake clock and fake game objects: a walk at 5,
 once, still 90% of frames), is never drawn ahead of the object, and stops
 exactly where it stopped; teleports, a new object in a slot, a new game
 and a pause are drawn where they are; another caller of the draw is left
-alone; the caller's argument slots and the object are as they were.
+alone; the caller's argument slots and the object are as they were; and
+`smooth_toggle()` flips `smooth_on`/`smooth_hooked` cleanly, bypasses direct
+`hook_draw` calls when off, drops stale history on re-enable, and keeps
+`smooth_hooked` armed while logging.
 `smooth/base` and `smooth/cc` (L2) play the walk at `--fps 120` and read
 the log: 95% of frames move 3 px or less, and fewer frames are still than
 in the plain draw.
+
+### Scroll smoothing research spike
+
+Investigated whether camera/map scrolling can be interpolated between steps
+cleanly behind `--smooth` / `--smooth-scroll` without tearing HUD overlays or
+breaking edge-scroll and mouse-picking. **Conclusion: pushed back — not
+implemented as a host draw-time interpolation hack**, because Genie Engine's
+scrolling has two hard-coded quantizations and a coupled terrain blit cache
+that make draw-time interpolation either a no-op or a major CPU/picking
+regression.
+
+**Verified addresses and layout (both exes, matching struct offsets):**
+
+| Symbol / field | Base (`Battlegrounds.exe`) | Clone Campaigns (`battlegrounds_x1.exe`) | Role |
+|---|---|---|---|
+| `RGE_View` vtable | `0x006666B0` | `0x00669790` | Base map view (`+0x3C` draw) |
+| `RGE_Main_View` vtable | `0x00666B94` | `0x00669C74` | Main map view (`+0x58` idle) |
+| `TRIBE_Main_View` vtable | `0x006660C8` | `0x006691A4` | In-game map view |
+| `TRIBE_Main_View::draw` (`+0x3C`) | `0x005F8490` | `0x005FC160` | Calls `RGE_Main_View::draw` |
+| `RGE_Main_View::draw` | `0x00615130` | `0x00618DC0` | Calls `RGE_View::draw` |
+| `RGE_View::draw` | `0x00607900` | `0x0060B590` | Terrain scroll-blit + tile/object pass |
+| `RGE_View::set_origin` | `0x00608030` | `0x0060BCC0` | Converts `player->view_x/y` to pixel origin |
+| `RGE_Main_View::handle_idle` (`+0x58`) | `0x00612CD0` | `0x00616960` | Calls `do_auto_scroll` |
+| `RGE_Main_View::do_auto_scroll` | `0x00612ED0` | `0x00616B60` | Edge scrolling (`timeGetTime`) |
+| `RGE_Main_View::do_key_scroll` | `0x006131F0` | `0x00616E80` | Arrow-key scrolling (`timeGetTime`) |
+| `RGE_Player::set_view_loc` | `0x004C1AD0` | `0x004C2010` | Clamps and updates camera tile coords |
+| Global screen origin (`x, y`) | `0x0079F5A0`, `0x0079F5A4` | `0x007A1C50`, `0x007A1C54` | Mirrors `[view+0xF8]`, `[view+0xFC]` |
+
+- Authoritative camera coordinates (floats, in tiles): `player = [view+0x10C]`,
+  `view_x = [player+0x178]`, `view_y = [player+0x17C]`.
+- Cached view origin on `RGE_View`: `last_view_x/y` at `+0x13C/+0x140`, pixel
+  origin `map_scr_x/y_offset` at `+0xF8/+0xFC`, incremental scroll-blit flag
+  `render_all` at `+0x146`, cached terrain backbuffer at `+0x344`, span list
+  at `+0x354`, edge-scroll timestamp/flag at `+0xD40/+0xD44`, key-scroll
+  timestamp/flag at `+0xD5C/+0xD60`, scroll speed divisor at
+  `[[game+0x24]+0x8D4]`.
+
+**Why draw-time sub-step interpolation does not work cleanly:**
+
+1. **Scrolling is not tied to the 20 Hz world step — input itself jumps by
+   48 px.** Both `do_auto_scroll` (`0x0061303E..0x00613092`) and
+   `do_key_scroll` (`0x0061341B..0x0061346F`) run on `timeGetTime()` inside
+   `handle_idle` and explicitly quantize every move to multiples of **0.5
+   tiles** (`frac < 0.5 ? 0.0 : 0.5` -> 48 px per jump). There is no fixed
+   50 ms step interval to interpolate cleanly against; timing varies with the
+   Scroll Speed setting (`+0x8D4`) and input source (edge, keyboard, minimap,
+   hotkeys).
+2. **`RGE_View::draw`'s incremental scroll-blit cache snaps deltas to 8-pixel
+   multiples.** Whenever `[view+0x146] == 1` (`0x00607A99..0x00607ADE` base,
+   `0x0060B738..0x0060B76E` CC), `RGE_View::draw` masks both pixel deltas with
+   `& ~7`, writes the snapped offsets back into `[view+0xF8/+0xFC]`, blits the
+   cached terrain surface `[view+0x344]` by that snapped delta, shifts the
+   visibility span list (`sub_00610770`), and redraws only the exposed border
+   strips. Any host hook feeding sub-8-pixel interpolated coordinates into
+   `TRIBE_Main_View::draw` either gets snapped back to 8-pixel steps or must
+   clear `[view+0x146] = 0` every frame — disabling the terrain cache and
+   forcing a full-screen software terrain/shadow/fog redraw on every scrolled
+   frame (a severe CPU regression at 1920x1080/2560x1440 at 120–180 Hz, and
+   defeating banded dirty uploads).
+3. **Picking and overlay coupling.** While HUD panels sit in separate `TPanel`
+   children outside `TRIBE_Main_View`'s clip rect (`+0x24`) and would not tear,
+   `RGE_View::set_origin` mutates `[view+0x13C/+0x140]`, `[view+0xF8/+0xFC]`,
+   `[view+0x126..+0x138]`, and globals `0x0079F5A0/0x0079F5A4`, which
+   `RGE_View::pick` (`0x00608F70`), box-select drags, building placement
+   ghosts, and the minimap viewport box share. Lagging one 48-pixel scroll
+   jump behind the simulation would also shift mouse picking during scrolling
+   by up to 48 px (vs. 3–6 px for unit interpolation).
+
+**Clean future path:** true smooth scrolling belongs in the scroll producers
+and renderer together (removing the 0.5-tile quantization in
+`do_auto_scroll`/`do_key_scroll` and removing or adapting the 8-pixel alignment
+constraint in `RGE_View::draw`'s terrain cache), rather than a brittle
+draw-time camera offset hack.
 
 ## `--fps N`
 

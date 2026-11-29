@@ -425,7 +425,7 @@ Also: `--fps-log` (frames drawn, changed and steps a second, CPU) and
 `SWGB_PAINT_HEADLESS=1` to include the presenter in a headless run;
 `SWGB_NO_RESOLVE_CACHE=1` and `--fps off` for the old behaviour;
 `--fast-start` to skip the ~7 s single-player skirmish launch audio sting;
-`--present d3d11` for the Direct3D presenter;
+`--present d3d11` for the Direct3D presenter (`--vsync` for vblank-synced `Present(1, 0)`);
 `tools/present_bench.c` for the scaler (its first lines have the `cl`
 command; "OK" when the pictures match the old scaler's).
 

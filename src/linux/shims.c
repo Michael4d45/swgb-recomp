@@ -21,6 +21,7 @@
 #include "win32hle.h"
 #include "swgb_linux.h"
 #include "widescreen.h"
+#include "smooth.h"
 #include "dplay.h"
 #include "cdaudio.h"
 
@@ -105,6 +106,14 @@ static uint32_t g_game_wnd, g_game_proc;
 static void s_game_proc(void) {                           /* (hwnd, msg, wParam, lParam) */
     uint32_t h = A32(0), m = A32(1), w = A32(2), l = A32(3);
     if (m == 0x0008u) RET(0, 4);                          /* WM_KILLFOCUS: never */
+    if (m == 0x0104u && w == 0x7Au) {                     /* WM_SYSKEYDOWN VK_F11: Alt+F11 toggles --smooth */
+        if (!(l & (1u << 30))) {
+            smooth_toggle();
+            swgb_sync_lookup_hook();
+        }
+        RET(0, 4);
+    }
+    if ((m == 0x0105u || m == 0x0106u) && w == 0x7Au) RET(0, 4);   /* WM_SYSKEYUP / WM_SYSCHAR VK_F11 */
     if (m == 0x001Cu || m == 0x0086u) w = 1;              /* WM_ACTIVATEAPP, WM_NCACTIVATE: always active */
     if (m == 0x0006u) w = (w & 0xFFFF0000u) | 1u;         /* WM_ACTIVATE: WA_ACTIVE */
     uint32_t a[5] = { g_game_proc, h, m, w, l };

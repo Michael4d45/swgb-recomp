@@ -361,14 +361,18 @@ static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_ERASEBKGND: return 1;
     case WM_TIMER: if (w == SOFTDD_TIMER || w == SOFTDD_PACE) { softdd_tick(); return 0; } break;
-    /* Alt+Enter: borderless fullscreen; Alt+F12: the next scaling filter. */
+    /* Alt+Enter: borderless fullscreen; Alt+F11: toggle --smooth; Alt+F12: the next scaling filter. */
     case WM_SYSKEYDOWN:
-        if (w == VK_RETURN || w == VK_F12) {
-            if (!(l & (1 << 30))) { if (w == VK_RETURN) present_set_fullscreen(h, -1); else present_cycle_filter(h); }
+        if (w == VK_RETURN || w == VK_F11 || w == VK_F12) {
+            if (!(l & (1 << 30))) {
+                if (w == VK_RETURN) present_set_fullscreen(h, -1);
+                else if (w == VK_F11) smooth_toggle();
+                else present_cycle_filter(h);
+            }
             return 0;
         }
         break;
-    case WM_SYSKEYUP: case WM_SYSCHAR: if (w == VK_RETURN || w == VK_F12) return 0; break;
+    case WM_SYSKEYUP: case WM_SYSCHAR: if (w == VK_RETURN || w == VK_F11 || w == VK_F12) return 0; break;
     case WM_SWGB_SIZE: present_set_client_size(h, (int)w, (int)l); return 0;
     case WM_SWGB_CURSOR:   /* w: 1 = the pointer was over another window (it set the arrow); then: what is the cursor? */
         if (w == 1) SetCursor(LoadCursorA(NULL, IDC_ARROW));
@@ -963,6 +967,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) present_refresh = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--present-log")) present_log = 1;
         else if (!strcmp(argv[i], "--present") && i + 1 < argc) present_d3d_enabled = !_strnicmp(argv[++i], "d3d", 3);
+        else if (!strcmp(argv[i], "--vsync")) present_d3d_vsync = 1;
         else if (!strcmp(argv[i], "--files")) g_log_files = 1;
         else if (!strcmp(argv[i], "--multi")) g_multi = 1;
         else if (!strcmp(argv[i], "--shot") && i + 2 < argc && g_shots < 16) {
@@ -996,7 +1001,7 @@ int main(int argc, char** argv) {
                    "                  [--res WxH|desktop] [--hud-sides fill|black] [--fps N] [--fps-log] [--smooth] [--fast-start]\n"
                    "                  [--profile FILE] [--profile-window A:B] [--profile-hz N]\n"
                    "                  [--scale N] [--filter sharp|smooth|nearest|integer] [--fullscreen]\n"
-                   "                  [--refresh HZ] [--present-log] [--present gdi|d3d11]\n"
+                   "                  [--refresh HZ] [--present-log] [--present gdi|d3d11] [--vsync]\n"
                    "                  [--args \"<game switches>\"] [--callbacks] [--native-trace]\n"
                    "                  [--dplay host|native] [--mp-port N] [--mp-join HOST[,HOST]] [--mp-log]\n"
                    "                  [--music off|native|DIR]\n");
@@ -1042,6 +1047,8 @@ int main(int argc, char** argv) {
     }
     printf("  audio: %s\n", sound ? "on" : m == 2 ? "muted (no audio device)" : "muted (a test run; --sound to hear it)");
     if (g_watchdog_s) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
+    if (present_d3d_vsync && !present_d3d_enabled)
+        printf("  --vsync: applies only to --present d3d11 (GDI has no vblank sync)\n");
     framerate_start();
     smooth_init();
     fast_start_init();
