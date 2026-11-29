@@ -16,7 +16,10 @@ work/functions_x1.json into src/recomp/gen_cc/ (docs/lifting.md).
     py -3 run_lift.py --build cc --all
 """
 import argparse
+import concurrent.futures
+import contextlib
 import hashlib
+import heapq
 import json
 import os
 import sys
@@ -26,17 +29,34 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 # PCRECOMP picks the toolkit checkout, the same knob CMakeLists.txt has: the
 # lifter and the runtime header must come from the same tree.
 _TOOLS = os.path.join(os.environ.get('PCRECOMP', os.path.join(_HERE, '..', 'pcrecomp')), 'tools')
-sys.path.insert(0, os.path.join(_TOOLS, 'lift'))
-sys.path.insert(0, os.path.join(_TOOLS, 'pe'))
-
-from capstone import Cs, CS_ARCH_X86, CS_MODE_32          # noqa: E402
-from generate import (EXTENT_REACH, closure, find_splits, true_extent,  # noqa: E402
-                      linear_disassemble_function, lift_function_linear, write_chunk)
-from lift32 import Lifter                                  # noqa: E402
-import eh32                                                # noqa: E402
-from pe_analyze import analyze_pe, build_iat_map           # noqa: E402
-
 _WORK = os.path.join(_HERE, 'work')
+_TK = None
+
+
+def _load_toolkit():
+    """Import capstone and pcrecomp lazily so `--help` and unit tests work without them."""
+    global _TK
+    if _TK is not None:
+        return _TK
+    have = {os.path.normcase(os.path.abspath(p)) for p in sys.path}
+    for sub in ('pe', 'lift'):
+        p = os.path.join(_TOOLS, sub)
+        if os.path.normcase(os.path.abspath(p)) not in have:
+            sys.path.insert(0, p)
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+    from generate import (EXTENT_REACH, closure, find_splits, true_extent,
+                          linear_disassemble_function, lift_function_linear, write_chunk)
+    from lift32 import Lifter
+    import eh32
+    from pe_analyze import analyze_pe, build_iat_map
+    _TK = {
+        'Cs': Cs, 'CS_ARCH_X86': CS_ARCH_X86, 'CS_MODE_32': CS_MODE_32,
+        'EXTENT_REACH': EXTENT_REACH, 'closure': closure, 'find_splits': find_splits,
+        'true_extent': true_extent, 'linear_disassemble_function': linear_disassemble_function,
+        'lift_function_linear': lift_function_linear, 'write_chunk': write_chunk,
+        'Lifter': Lifter, 'eh32': eh32, 'analyze_pe': analyze_pe, 'build_iat_map': build_iat_map,
+    }
+    return _TK
 
 # Entries the catalog does not find: 0x00427090 (called through a pointer
 # from 0x00424425), and the THIS_COD blitter's jump-table targets (tables at
@@ -233,30 +253,171 @@ def code_digest(path):
     return hashlib.sha256(sec.get('.text', b'') + sec.get('THIS_COD', b'')).hexdigest()[:16]
 
 
+DEFAULT_MAX_LINES = 75000
+DEFAULT_SOLO_LINES = 15000
+_W = {}
+
+
+def _line_count(body):
+    return 0 if not body else body.count('\n') + (0 if body.endswith('\n') else 1)
+
+
+def pack_chunks(items, max_lines=DEFAULT_MAX_LINES, solo_lines=DEFAULT_SOLO_LINES):
+    """Pack `(body, addr, name)` functions into balanced `.c` chunks for `/O2`.
+
+    Functions at or above `solo_lines` get dedicated single-function files so
+    outliers never stall a parallel build. Remaining functions are assigned with
+    LPT bin packing (largest functions first into the lightest line-count bin)
+    so alias clusters of large switch bodies spread evenly across translation
+    units while each file stays balanced near `max_lines`. Functions within each
+    file stay sorted by guest address, and output chunks are ordered heaviest
+    `sum(lines^2)` first so Ninja starts the longest poles at t=0.
+    """
+    if max_lines <= 0:
+        raise ValueError('max_lines must be positive')
+    if solo_lines < 0:
+        raise ValueError('solo_lines must be non-negative')
+    if not items:
+        return []
+
+    solo_thresh = min(max_lines, solo_lines) if solo_lines > 0 else max_lines
+    solo, rest = [], []
+    for body, addr, name in items:
+        lns = _line_count(body)
+        if lns >= solo_thresh:
+            solo.append([(body, addr, name)])
+        else:
+            rest.append((lns, addr, name, body))
+
+    chunks = list(solo)
+    if rest:
+        rest.sort(key=lambda x: (-x[0], x[1], x[2]))
+        rest_lines = [x[0] for x in rest]
+        n_bins = max(1, (sum(rest_lines) + max_lines - 1) // max_lines)
+        while n_bins < len(rest):
+            loads = [0] * n_bins
+            heapq.heapify(loads)
+            for lns in rest_lines:
+                heapq.heapreplace(loads, loads[0] + lns)
+            if max(loads) <= max_lines:
+                break
+            n_bins += 1
+
+        bins = [(0, i, []) for i in range(n_bins)]
+        heapq.heapify(bins)
+        for lns, addr, name, body in rest:
+            cur_l, idx, bucket = heapq.heappop(bins)
+            bucket.append((body, addr, name))
+            heapq.heappush(bins, (cur_l + lns, idx, bucket))
+        for _, _, bucket in bins:
+            if bucket:
+                bucket.sort(key=lambda t: (t[1], t[2]))
+                chunks.append(bucket)
+
+    def chunk_key(ch):
+        ls = [_line_count(b) for b, _, _ in ch]
+        return (-sum(x * x for x in ls), -sum(ls), ch[0][1])
+
+    chunks.sort(key=chunk_key)
+    return chunks
+
+
 class Out:
     """The generated tree: chunks numbered across both modules."""
 
-    def __init__(self, path, split):
-        self.path, self.split = path, split
-        self.chunk, self.idx, self.entries = [], 0, []
+    def __init__(self, path, max_lines=DEFAULT_MAX_LINES, solo_lines=DEFAULT_SOLO_LINES,
+                 split=None, writer=None):
+        self.path, self.max_lines, self.solo_lines = path, max_lines, solo_lines
+        self.split, self.writer = split, writer
+        self.chunk, self.pending, self.idx, self.entries, self.chunk_stats = [], [], 0, [], []
+
+    def _emit(self, writer, ch):
+        self.chunk_stats.append((
+            sum(_line_count(b) for b, _, _ in ch),
+            sum(len(b) for b, _, _ in ch),
+            len(ch),
+        ))
+        writer(self.path, self.idx, ch)
+        self.idx += 1
 
     def add(self, body, addr, name):
-        self.chunk.append((body, addr, name))
         self.entries.append((addr, name))
-        if len(self.chunk) >= self.split:
-            self.flush()
+        if self.split is not None:
+            self.chunk.append((body, addr, name))
+            if len(self.chunk) >= self.split:
+                self.flush()
+        else:
+            self.pending.append((body, addr, name))
 
     def flush(self):
-        if self.chunk:
-            write_chunk(self.path, self.idx, self.chunk)
-            self.idx += 1
-            self.chunk = []
+        writer = self.writer or _load_toolkit()['write_chunk']
+        if self.split is not None:
+            if self.chunk:
+                self._emit(writer, self.chunk)
+                self.chunk = []
+        elif self.pending:
+            for ch in pack_chunks(self.pending, self.max_lines, self.solo_lines):
+                self._emit(writer, ch)
+            self.pending = []
+
+
+def _lift_single(addr, md, lifter, code, cs, ce, starts, frames, hle, patches, tk):
+    name = 'sub_%08X' % addr
+    reached, behind, called = set(), set(), set()
+    end, clean = tk['true_extent'](
+        md, code, cs, addr, min(addr + tk['EXTENT_REACH'], ce), starts,
+        reached=reached, behind=behind, called=called,
+        seeds=frames.get(addr, ((),))[0])
+    outside = {t for t in behind if t not in reached} | called
+    dirty = 0 if clean else 1
+    err = 0
+    try:
+        if addr in hle:
+            body = 'void %s(void) { %s(); }\n' % (name, hle[addr])
+        else:
+            lo = min(reached) if reached else addr   # a chunk can sit below the entry
+            insns, leaders = (tk['linear_disassemble_function'](md, code, cs, lo, end, reached=reached)
+                              if end > addr else ([], None))
+            if leaders is not None:
+                leaders.add(addr)
+            resume, off = frames.get(addr, (None, None))
+            if not insns:
+                raise ValueError('no instructions at 0x%08X' % addr)
+            lifter._prev_bytes = None
+            lifter._push_jmp = False
+            lifter._push_ret = None
+            lifter._flag_width = 32
+            body = tk['lift_function_linear'](lifter, name, insns, leaders, addr,
+                                              eh_resume=resume, eh_off=off)
+            if patches:
+                body = apply_patches(body, {va: c for va, c in patches.items() if reached and va in reached})
+    except Exception as e:                          # noqa: BLE001 -- counted, not hidden
+        body = '/* ERROR %s: %s */\nvoid %s(void) { }\n' % (name, e, name)
+        err = 1
+    return addr, name, body, outside, dirty, err
+
+
+def _worker_init(code, cs, ce, iat, lifted, starts, frames, hle, patches):
+    tk = _load_toolkit()
+    md = tk['Cs'](tk['CS_ARCH_X86'], tk['CS_MODE_32'])
+    md.detail = True
+    lifter = tk['Lifter'](iat_map=iat, lifted=lifted, precise_carry=True, precise_sbb=True)
+    _W.clear()
+    _W.update(tk=tk, md=md, lifter=lifter, code=code, cs=cs, ce=ce,
+              starts=starts, frames=frames, hle=hle, patches=patches)
+
+
+def _lift_batch(addrs):
+    return [_lift_single(a, _W['md'], _W['lifter'], _W['code'], _W['cs'], _W['ce'],
+                         _W['starts'], _W['frames'], _W['hle'], _W['patches'], _W['tk'])
+            for a in addrs]
 
 
 def lift_module(path, catalog, args, out, extra_roots, build):
     """Lift one module into `out`. Returns (entry VA, stats)."""
-    info = analyze_pe(path)
-    iat = build_iat_map(info)
+    tk = _load_toolkit()
+    info = tk['analyze_pe'](path)
+    iat = tk['build_iat_map'](info)
     cs, ce = info.code_start, info.code_end
     print('[*] %s: base=0x%08X code=0x%08X-0x%08X IAT=%d'
           % (os.path.basename(path), info.image_base, cs, ce, len(iat)))
@@ -298,11 +459,11 @@ def lift_module(path, catalog, args, out, extra_roots, build):
     entry = info.image_base + info.entry_point_rva
     roots = [entry] + [info.image_base + e.rva for e in getattr(info, 'exports', [])
                        if getattr(e, 'rva', 0)] + [r for r in extra_roots if cs <= r < ce]
-    chosen = set(byaddr) if args.all else set(closure(byaddr, roots, args.max))
+    chosen = set(byaddr) if args.all else set(tk['closure'](byaddr, roots, args.max))
     print('[*]   lifting %d of %d functions (%s)'
           % (len(chosen), len(byaddr), 'all' if args.all else 'closure, cap %d' % args.max))
 
-    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md = tk['Cs'](tk['CS_ARCH_X86'], tk['CS_MODE_32'])
     md.detail = True
 
     # MSVC exception frames (eh32.frame). Where a handler continues inside the
@@ -317,9 +478,9 @@ def lift_module(path, catalog, args, out, extra_roots, build):
         if not any(i.op_str == 'dword ptr fs:[0], esp' for i in head):
             continue
         reached = set()
-        end, _ = true_extent(md, code, cs, a, min(a + EXTENT_REACH, ce), set(byaddr), reached=reached)
-        insns, _ = linear_disassemble_function(md, code, cs, a, end, reached=reached)
-        fr = eh32.frame(md, read, insns)
+        end, _ = tk['true_extent'](md, code, cs, a, min(a + tk['EXTENT_REACH'], ce), set(byaddr), reached=reached)
+        insns, _ = tk['linear_disassemble_function'](md, code, cs, a, end, reached=reached)
+        fr = tk['eh32'].frame(md, read, insns)
         if fr and fr[0]:
             frames[a] = fr
     resume = set().union(*(r for r, _ in frames.values())) if frames else set()
@@ -340,54 +501,44 @@ def lift_module(path, catalog, args, out, extra_roots, build):
     # precise carry: adc/sbb take their carry from the flag state that set it.
     # The default reads a `_cf` that add/sub/cmp never write, which breaks every
     # 64-bit add and subtract (The Movies lost its menu video to it).
-    lifter = Lifter(iat_map=iat, lifted=set(byaddr), precise_carry=True, precise_sbb=True)
+    lifted = set(byaddr)
+    lifter = tk['Lifter'](iat_map=iat, lifted=lifted, precise_carry=True, precise_sbb=True)
     ordered = sorted(byaddr)
     starts = {a for a in ordered if byaddr[a].get('entry_kind') != 'alias'}
-    splits = find_splits(md, code, cs, ce, starts)
+    splits = tk['find_splits'](md, code, cs, ce, starts)
     starts -= splits          # still dispatchable; just not a wall inside its parent
     errors = dirty = 0
-
-    def lift_one(addr, name, end, reached):
-        nonlocal errors
-        try:
-            lo = min(reached) if reached else addr   # a chunk can sit below the entry
-            insns, leaders = (linear_disassemble_function(md, code, cs, lo, end, reached=reached)
-                              if end > addr else ([], None))
-            if leaders is not None:
-                leaders.add(addr)
-            resume, off = frames.get(addr, (None, None))
-            if addr in build['hle']:
-                out.add('void %s(void) { %s(); }\n' % (name, build['hle'][addr]), addr, name)
-                return
-            if not insns:
-                raise ValueError('no instructions at 0x%08X' % addr)
-            body = lift_function_linear(lifter, name, insns, leaders, addr, eh_resume=resume, eh_off=off)
-            body = apply_patches(body, {va: c for va, c in PATCHES.items() if reached and va in reached})
-        except Exception as e:                      # noqa: BLE001 -- counted, not hidden
-            body = '/* ERROR %s: %s */\nvoid %s(void) { }\n' % (name, e, name)
-            errors += 1
-        out.add(body, addr, name)
 
     # A direct branch or call to an address nothing catalogued is a tail call
     # or a jump into shared code the catalog missed. The target has to be
     # dispatchable or the RECOMP_ITAIL cannot resolve, so each round's outside
     # targets are lifted in the next round, until none are new.
     todo, added = sorted(chosen), 0
-    while todo:
-        outside = set()
-        for addr in todo:
-            reached, behind, called = set(), set(), set()
-            end, clean = true_extent(md, code, cs, addr, min(addr + EXTENT_REACH, ce), starts,
-                                     reached=reached, behind=behind, called=called,
-                                     seeds=frames.get(addr, ((),))[0])
-            outside |= {t for t in behind if t not in reached} | called
-            dirty += not clean
-            lift_one(addr, 'sub_%08X' % addr, end, reached)
-        todo = sorted(t for t in outside if cs <= t < ce and t not in byaddr and not is_data(t))
-        for t in todo:
-            byaddr[t] = {'address': t, 'end': ce, 'calls_to': [], 'entry_kind': 'start'}
-            chosen.add(t)
-        added += len(todo)
+    jobs = getattr(args, 'jobs', 0)
+    workers = jobs if jobs > 0 else min(os.cpu_count() or 1, 8)
+    with contextlib.ExitStack() as stack:
+        pool = (stack.enter_context(concurrent.futures.ProcessPoolExecutor(
+            max_workers=workers, initializer=_worker_init,
+            initargs=(code, cs, ce, iat, lifted, starts, frames, build['hle'], PATCHES)))
+            if workers > 1 and len(todo) >= 64 else None)
+        while todo:
+            outside = set()
+            if pool is not None and len(todo) >= 64:
+                batches = [todo[i:i + 64] for i in range(0, len(todo), 64)]
+                round_results = (r for batch in pool.map(_lift_batch, batches) for r in batch)
+            else:
+                round_results = (_lift_single(addr, md, lifter, code, cs, ce, starts, frames,
+                                              build['hle'], PATCHES, tk) for addr in todo)
+            for addr, name, body, out_vas, d_cnt, e_cnt in round_results:
+                outside |= out_vas
+                dirty += d_cnt
+                errors += e_cnt
+                out.add(body, addr, name)
+            todo = sorted(t for t in outside if cs <= t < ce and t not in byaddr and not is_data(t))
+            for t in todo:
+                byaddr[t] = {'address': t, 'end': ce, 'calls_to': [], 'entry_kind': 'start'}
+                chosen.add(t)
+            added += len(todo)
 
     stubs = [a for a in ordered if a not in chosen]
     for a in stubs:
@@ -406,10 +557,28 @@ def main():
     ap.add_argument('--roots', default='', help='comma-separated extra root VAs')
     ap.add_argument('--max', type=int, default=3000, help='closure size cap')
     ap.add_argument('--all', action='store_true', help='lift every function')
-    ap.add_argument('--split', type=int, default=400, help='functions per .c file')
+    ap.add_argument('--max-lines', type=int, default=DEFAULT_MAX_LINES,
+                    help='target line budget per .c file (default: %d)' % DEFAULT_MAX_LINES)
+    ap.add_argument('--solo-lines', type=int, default=DEFAULT_SOLO_LINES,
+                    help='functions >= this many lines get their own .c file (default: %d)' % DEFAULT_SOLO_LINES)
+    ap.add_argument('--split', type=int, default=None,
+                    help='deprecated: fixed functions per .c file (overrides --max-lines)')
+    ap.add_argument('--jobs', '-j', type=int, default=0,
+                    help='parallel worker processes for lifting (0 = auto up to 8, 1 = single-process)')
     ap.add_argument('--seeds', default=None,
                     help="seed_from_log.py JSON of unresolved targets from runs (default: the build's own)")
     args = ap.parse_args()
+    if args.max_lines <= 0:
+        ap.error('--max-lines must be positive')
+    if args.solo_lines < 0:
+        ap.error('--solo-lines must be non-negative')
+    if args.jobs < 0:
+        ap.error('--jobs must be non-negative')
+    if args.split is not None and args.split <= 0:
+        ap.error('--split must be positive')
+    if args.split is not None:
+        print('[*] note: --split is deprecated; using fixed %d functions/file '
+              '(omit --split for balanced --max-lines)' % args.split)
     build = BUILDS[args.build]
     args.out = args.out or build['out']
     args.seeds = args.seeds or build['seeds']
@@ -433,7 +602,7 @@ def main():
         if fn.startswith('recomp_') and fn.endswith('.c'):
             os.remove(os.path.join(args.out, fn))
     t0 = time.time()
-    out = Out(args.out, args.split)
+    out = Out(args.out, max_lines=args.max_lines, solo_lines=args.solo_lines, split=args.split)
     roots = [int(x, 0) for x in args.roots.split(',') if x.strip()]
     entries_va, stats = [], {'lifted': 0, 'stubs': 0, 'errors': 0, 'no_terminator': 0}
     for path, catalog, _, _, _ in build['modules']:
@@ -462,21 +631,26 @@ def main():
                 % (len(out.entries), entries_va[0]))
 
     # A patch that found no instruction to follow is a fix that silently isn't there.
-    gen = ''.join(open(os.path.join(args.out, fn), encoding='utf-8', errors='replace').read()
-                  for fn in os.listdir(args.out) if fn.endswith('.c'))
-    for va, c in PATCHES.items():
-        if c not in gen:
-            sys.exit('patch at 0x%08X (%s) was not applied: is 0x%08X lifted?' % (va, c, va))
+    if PATCHES:
+        gen = ''.join(open(os.path.join(args.out, fn), encoding='utf-8', errors='replace').read()
+                      for fn in os.listdir(args.out) if fn.endswith('.c'))
+        for va, c in PATCHES.items():
+            if c not in gen:
+                sys.exit('patch at 0x%08X (%s) was not applied: is 0x%08X lifted?' % (va, c, va))
     print('[*] patches applied: %d' % len(PATCHES))
 
     lines = sum(sum(1 for _ in open(os.path.join(args.out, fn), encoding='utf-8', errors='replace'))
                 for fn in os.listdir(args.out))
     stats.update({'files': out.idx, 'lines': lines})
     json.dump(stats, open(build['stats'], 'w'), indent=1)
+    span = ''
+    if out.chunk_stats:
+        bs = [b for _, b, _ in out.chunk_stats]
+        span = ' (%.2f-%.2f MB/file)' % (min(bs) / 1e6, max(bs) / 1e6)
     print('=' * 60)
     print('  lifted %(lifted)d   not-lifted stubs %(stubs)d   errors %(errors)d   '
           'no terminator %(no_terminator)d' % stats)
-    print('  %s lines of C in %d files, %.1fs' % (format(lines, ','), out.idx, time.time() - t0))
+    print('  %s lines of C in %d files%s, %.1fs' % (format(lines, ','), out.idx, span, time.time() - t0))
     print('=' * 60)
 
 

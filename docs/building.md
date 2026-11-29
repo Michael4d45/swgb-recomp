@@ -62,7 +62,9 @@ and the films ([movies.md](movies.md)).
    py -3 run_lift.py --all
    ```
    Expected: `lifted 20820   not-lifted stubs 0   errors 0` and about 5.4M
-   lines of C in `src\recomp\gen\`.
+   lines of C in `src\recomp\gen\` (balanced across 72 files by default via
+   `--max-lines 75000` and `--solo-lines 15000`, using up to 8 worker
+   processes with `--jobs`; `--split` is kept as a deprecated override).
 6. Build it (30 minutes or more on one machine): `build.cmd`. Expected, at
    the end: `Linking C executable swgbrecomp.exe`.
 7. Check it without starting the game: `build\swgbrecomp.exe` maps and binds
@@ -293,7 +295,8 @@ build\swgbrecomp_cc.exe --run
 ```
 
 Expected: `Functions: 21057` (about two minutes), then `lifted 21069
-not-lifted stubs 0   errors 0` and 5.5M lines of C in `src\recomp\gen_cc\`.
+not-lifted stubs 0   errors 0` and 5.5M lines of C in `src\recomp\gen_cc\`
+(74 balanced files).
 `build.cmd` builds `swgbrecomp_cc.exe` beside `swgbrecomp.exe` whenever
 `src\recomp\gen_cc` has a lift in it. Its default `--exe` is
 `work\battlegrounds_x1.exe`. Lift `battlegrounds_x1.exe`, not
