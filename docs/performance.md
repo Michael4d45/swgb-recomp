@@ -358,6 +358,40 @@ In `pcrecomp` (pinned at `bf4a7a1` in `tools/pcrecomp_pin.sh`):
 
 **Correctness.** 15-minute mixed-build LAN determinism check (`mp_pair.py --minutes 15 --activity busy`, A on `old` integration, B on `new` build, `SWGB_MP_ANY_BUILD=1`): **PASS**, 206 shared sync records across 103 turns checked, 0 differences, 0 faults. Full functional gate (`test.py --level functional --cc --retry 1`): **61 passed, 0 flaky, 0 failed, 0 errors, 0 skipped**.
 
+## Shared-body alias deduplication (2026-11-29)
+
+Nearly two-thirds of catalogued functions (`13,409` of `20,820` in base; `13,635` of `21,069` in Clone Campaigns) are `entry_kind == "alias"` entries (plus splits and subset starts) whose basic blocks are a subset of a containing function. Previously each alias was lifted as a full duplicate copy (e.g. `sub_004DA830` lifted 330 times in base and 444 times in Clone Campaigns), inflating the generated C to ~5.4M lines and the executables to ~130 MB.
+
+In `pcrecomp` (pinned at `a767085` in `tools/pcrecomp_pin.sh`) and `run_lift.py`:
+
+- **Shared bodies (`generate.py`, `recomp_types.h`, `run_lift.py`):** `group_alias_clusters()` groups every non-HLE, non-EH entry whose walked instructions are a subset of a containing body (preferring non-EH hosts, then smallest host). Each cluster emits one `static void RECOMP_SHARED_CC body_XXXXXXXX(uint32_t entry_va)` with a top-level `switch (entry_va)` and 1-line `void sub_XXXXXXXX(void)` wrappers in the same `.c` file within balanced `--max-lines 75000` chunks.
+- **Runtime semantics & sibling tail calls:** `RECOMP_ENTER(entry_va)` preserves the true entry VA in `g_cur_func` for crash dumps, `coverage.c`, and `__local_unwind2`; static flag state resets at every alias entry label; MSVC EH frames (`RECOMP_EH_FRAME_INIT` / `RECOMP_EH_LEAVE`) are guarded by `const int _eh_active = (entry_va == host_va)`; `RECOMP_SHARED_CC` (`__fastcall` on 32-bit MSVC) and `RECOMP_ITAIL_SHARED` / `RECOMP_ITAIL_SHARED_EH` keep O(1)-stack sibling `jmp` tail calls across `THIS_COD` chains on both MSVC `/O2` and Clang `-m32 -fno-pie`.
+- **Tooling:** `tools/lift_check.py` hashes each wrapped `sub_*` together with its file-local `body_*` and checks that no wrapper misses its local body; `tools/profile_report.py` classifies `body_*` / `@body_*` alongside `sub_*` as lifted code.
+
+**Code size & full `/O2` build** (`-j 8`, MSVC `amd64_x86`, against `integration` balanced `/O2`):
+
+| | Base before (`integration`) | Base after (`alias-dedup`) | CC before (`integration`) | CC after (`alias-dedup`) |
+|---|---|---|---|---|
+| Generated C lines / files | `5,417,179` / 72 files | **`1,803,509` / 24 files (-66.7%)** | `5,538,811` / 74 files | **`1,817,552` / 24 files (-67.2%)** |
+| Generated C size (total / chunks) | `248.01 MB` (`246.76 MB`) | **`83.55 MB` (`82.30 MB`, 2.97x smaller)** | `253.46 MB` (`252.19 MB`) | **`84.20 MB` (`82.93 MB`, 3.01x smaller)** |
+| Shared bodies / folded aliases | — | `1,093` / `11,077` | — | `1,081` / `11,313` |
+| Lift wall time (`run_lift.py`) | `22.7 s` | **`17.2 s`** | — | **`17.0 s`** |
+| `swgb*_gen.lib` size | `408.73 MB` | **`138.88 MB` (-66.0%, 2.94x smaller)** | `417.05 MB` | **`139.70 MB` (-66.5%, 2.99x smaller)** |
+| `swgbrecomp*.exe` size | `130.26 MB` | **`41.78 MB` (-67.9%, 3.12x smaller)** | `133.54 MB` | **`42.08 MB` (-68.5%, 3.17x smaller)** |
+| Full `/O2` build wall time (`-j 8`) | `20.6 min` (`-j 10`) / `34.0 min` (`--split 400`) | **`18.4 min`** (`1,105.2 s`, pole `recomp_0000.c`) | `32.5 min` (`--split 400`) | **`18.8 min`** (`1,123.4 s`, pole `recomp_0000.c`) |
+| Summed `/O2` compile CPU (`swgb*_gen`) | `11,893.4 s` (`7,113 s` `--split 400`) | **`3,325.8 s` (2.1–3.6x less CPU)** | `8,548 s` (`--split 400`) | **`3,355.2 s` (2.55x less CPU)** |
+
+**The game** (`tools/perf_ab.py --pairs --runs 3 --profile --scenario late1440`, `integ` = `integration` `/O2` at `1c4bc34`, `dedup` = `/O2` at `a767085`, 0 bad runs):
+
+| Scenario | build | CPU % of a core | frames drawn/s | shown/s | CPU ms a frame | `dedup` / `integ` |
+|---|---|---|---|---|---|---|
+| Late game 2560x1440 (`late1440`) | `integ` | 62 (62-73) | 144 (141-145) | 125 (123-127) | 4.60 (4.507-5.524) | |
+| | `dedup` | 64 (64-64) | 140 (139-144) | 120 (119-123) | 4.83 (4.665-4.876) | **1.014 (0.883-1.072)** |
+
+In the paired `--profile` run (mode 4), active game-thread samples fell from `47,515` (`68%` thread / `71%` process) to `45,039` (`65%` thread / `68%` process, -5.2%), lifted self samples fell from `26,130` (`54.99%`) to `24,242` (`53.82%`), and `THIS_COD` blitter samples dropped from `8,589` across 5 duplicated copies to `5,793` across 3 shared bodies (`body_006501E0`, `body_0064EDE0`, `body_0064EBC0`).
+
+**Correctness.** 15-minute mixed-build LAN determinism check (`mp_pair.py --minutes 15 --activity busy`, A on `integration`, B on `alias-dedup`, `SWGB_MP_ANY_BUILD=1`): **PASS**, 206 shared sync records across 103 turns checked, 0 differences, 0 faults. Full Windows functional gate (`test.py --level functional --cc --retry 1`): **66 passed, 0 new, 0 flaky, 0 failed, 0 errors, 0 skipped** (27.8 min). WSL Linux verification: `compile_hosts.sh` (90/90 objects, 0 warnings), `test.py --level unit` (9 passed, 0 failed), `flags_selftest.c`, and Clang `-m32 -O2 -Wall -Wextra` on heaviest/EH lifted `.c` files with verified sibling `jmp *%edx` tail calls in `body_0064EBC0`.
+
 ## The GPU: `--present d3d11`
 
 Only the last step can move to the GPU: the game draws everything itself

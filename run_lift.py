@@ -44,7 +44,8 @@ def _load_toolkit():
         if os.path.normcase(os.path.abspath(p)) not in have:
             sys.path.insert(0, p)
     from capstone import Cs, CS_ARCH_X86, CS_MODE_32
-    from generate import (EXTENT_REACH, closure, find_splits, true_extent,
+    from generate import (EXTENT_REACH, closure, find_splits, group_alias_clusters,
+                          lift_shared_body, true_extent,
                           linear_disassemble_function, lift_function_linear, write_chunk)
     from lift32 import Lifter
     import eh32
@@ -52,6 +53,7 @@ def _load_toolkit():
     _TK = {
         'Cs': Cs, 'CS_ARCH_X86': CS_ARCH_X86, 'CS_MODE_32': CS_MODE_32,
         'EXTENT_REACH': EXTENT_REACH, 'closure': closure, 'find_splits': find_splits,
+        'group_alias_clusters': group_alias_clusters, 'lift_shared_body': lift_shared_body,
         'true_extent': true_extent, 'linear_disassemble_function': linear_disassemble_function,
         'lift_function_linear': lift_function_linear, 'write_chunk': write_chunk,
         'Lifter': Lifter, 'eh32': eh32, 'analyze_pe': analyze_pe, 'build_iat_map': build_iat_map,
@@ -340,8 +342,10 @@ class Out:
         writer(self.path, self.idx, ch)
         self.idx += 1
 
-    def add(self, body, addr, name):
+    def add(self, body, addr, name, extra_entries=()):
         self.entries.append((addr, name))
+        if extra_entries:
+            self.entries.extend(extra_entries)
         if self.split is not None:
             self.chunk.append((body, addr, name))
             if len(self.chunk) >= self.split:
@@ -361,19 +365,30 @@ class Out:
             self.pending = []
 
 
-def _lift_single(addr, md, lifter, code, cs, ce, starts, frames, hle, patches, tk):
-    name = 'sub_%08X' % addr
+def _walk_single(addr, md, code, cs, ce, starts, frames, tk):
     reached, behind, called = set(), set(), set()
     end, clean = tk['true_extent'](
         md, code, cs, addr, min(addr + tk['EXTENT_REACH'], ce), starts,
         reached=reached, behind=behind, called=called,
         seeds=frames.get(addr, ((),))[0])
     outside = {t for t in behind if t not in reached} | called
+    return addr, end, clean, reached, outside
+
+
+def _lift_entry(addr, aliases, walk, md, lifter, code, cs, ce, starts, frames, hle, patches, tk):
+    name = 'sub_%08X' % addr
+    if walk is None:
+        _, end, clean, reached, outside = _walk_single(addr, md, code, cs, ce, starts, frames, tk)
+    else:
+        end, clean, reached, outside = walk
     dirty = 0 if clean else 1
     err = 0
+    covered = [addr]
+    uncovered = []
     try:
         if addr in hle:
             body = 'void %s(void) { %s(); }\n' % (name, hle[addr])
+            uncovered = list(aliases)
         else:
             lo = min(reached) if reached else addr   # a chunk can sit below the entry
             insns, leaders = (tk['linear_disassemble_function'](md, code, cs, lo, end, reached=reached)
@@ -387,14 +402,24 @@ def _lift_single(addr, md, lifter, code, cs, ce, starts, frames, hle, patches, t
             lifter._push_jmp = False
             lifter._push_ret = None
             lifter._flag_width = 32
-            body = tk['lift_function_linear'](lifter, name, insns, leaders, addr,
-                                              eh_resume=resume, eh_off=off)
+            if aliases:
+                body_name = 'body_%08X' % addr
+                body, covered = tk['lift_shared_body'](
+                    lifter, body_name, insns, leaders, addr, [addr] + list(aliases),
+                    eh_resume=resume, eh_off=off)
+                cov_set = set(covered)
+                uncovered = [a for a in aliases if a not in cov_set]
+            else:
+                body = tk['lift_function_linear'](lifter, name, insns, leaders, addr,
+                                                  eh_resume=resume, eh_off=off)
             if patches:
                 body = apply_patches(body, {va: c for va, c in patches.items() if reached and va in reached})
     except Exception as e:                          # noqa: BLE001 -- counted, not hidden
         body = '/* ERROR %s: %s */\nvoid %s(void) { }\n' % (name, e, name)
         err = 1
-    return addr, name, body, outside, dirty, err
+        covered = [addr]
+        uncovered = list(aliases)
+    return addr, name, body, covered, uncovered, outside, dirty, err
 
 
 def _worker_init(code, cs, ce, iat, lifted, starts, frames, hle, patches):
@@ -407,10 +432,16 @@ def _worker_init(code, cs, ce, iat, lifted, starts, frames, hle, patches):
               starts=starts, frames=frames, hle=hle, patches=patches)
 
 
-def _lift_batch(addrs):
-    return [_lift_single(a, _W['md'], _W['lifter'], _W['code'], _W['cs'], _W['ce'],
-                         _W['starts'], _W['frames'], _W['hle'], _W['patches'], _W['tk'])
+def _walk_batch(addrs):
+    return [_walk_single(a, _W['md'], _W['code'], _W['cs'], _W['ce'],
+                         _W['starts'], _W['frames'], _W['tk'])
             for a in addrs]
+
+
+def _lift_batch(tasks):
+    return [_lift_entry(a, als, walk, _W['md'], _W['lifter'], _W['code'], _W['cs'], _W['ce'],
+                        _W['starts'], _W['frames'], _W['hle'], _W['patches'], _W['tk'])
+            for a, als, walk in tasks]
 
 
 def lift_module(path, catalog, args, out, extra_roots, build):
@@ -514,6 +545,7 @@ def lift_module(path, catalog, args, out, extra_roots, build):
     # dispatchable or the RECOMP_ITAIL cannot resolve, so each round's outside
     # targets are lifted in the next round, until none are new.
     todo, added = sorted(chosen), 0
+    shared_bodies = aliases_folded = 0
     jobs = getattr(args, 'jobs', 0)
     workers = jobs if jobs > 0 else min(os.cpu_count() or 1, 8)
     with contextlib.ExitStack() as stack:
@@ -521,19 +553,58 @@ def lift_module(path, catalog, args, out, extra_roots, build):
             max_workers=workers, initializer=_worker_init,
             initargs=(code, cs, ce, iat, lifted, starts, frames, build['hle'], PATCHES)))
             if workers > 1 and len(todo) >= 64 else None)
+        first_round = True
         while todo:
             outside = set()
-            if pool is not None and len(todo) >= 64:
-                batches = [todo[i:i + 64] for i in range(0, len(todo), 64)]
+            if first_round:
+                # Pass 1: walk every chosen entry to discover exact instruction sets,
+                # then fold subset aliases into shared `static void body_XXXXXXXX(entry_va)`
+                # clusters emitted together with their 1-line `sub_XXXXXXXX` wrappers.
+                if pool is not None and len(todo) >= 64:
+                    wbatches = [todo[i:i + 64] for i in range(0, len(todo), 64)]
+                    walk_results = (r for batch in pool.map(_walk_batch, wbatches) for r in batch)
+                else:
+                    walk_results = (_walk_single(a, md, code, cs, ce, starts, frames, tk) for a in todo)
+                walks = {}
+                reached_by_addr = {}
+                for a, end, clean, reached, out_vas in walk_results:
+                    walks[a] = (end, clean, reached, out_vas)
+                    reached_by_addr[a] = reached
+                clusters, _ = tk['group_alias_clusters'](
+                    reached_by_addr, starts=starts,
+                    no_fold=set(build['hle']) | set(frames),
+                    no_host=set(build['hle']),
+                    eh_hosts=set(frames))
+                tasks = [(a, clusters[a], walks[a]) for a in sorted(clusters)]
+                first_round = False
+            else:
+                tasks = [(a, [], None) for a in todo]
+
+            if pool is not None and len(tasks) >= 64:
+                batches = [tasks[i:i + 64] for i in range(0, len(tasks), 64)]
                 round_results = (r for batch in pool.map(_lift_batch, batches) for r in batch)
             else:
-                round_results = (_lift_single(addr, md, lifter, code, cs, ce, starts, frames,
-                                              build['hle'], PATCHES, tk) for addr in todo)
-            for addr, name, body, out_vas, d_cnt, e_cnt in round_results:
+                round_results = (_lift_entry(a, als, walk, md, lifter, code, cs, ce, starts, frames,
+                                             build['hle'], PATCHES, tk) for a, als, walk in tasks)
+            fallback = []
+            for addr, name, body, covered, uncovered, out_vas, d_cnt, e_cnt in round_results:
                 outside |= out_vas
                 dirty += d_cnt
                 errors += e_cnt
-                out.add(body, addr, name)
+                extra = [(a, 'sub_%08X' % a) for a in covered if a != addr]
+                if extra:
+                    shared_bodies += 1
+                    aliases_folded += len(extra)
+                out.add(body, addr, name, extra_entries=extra)
+                fallback.extend(uncovered)
+            for a in sorted(set(fallback)):
+                _, fname, fbody, _, _, fout_vas, fd_cnt, fe_cnt = _lift_entry(
+                    a, [], None, md, lifter, code, cs, ce, starts, frames,
+                    build['hle'], PATCHES, tk)
+                outside |= fout_vas
+                dirty += fd_cnt
+                errors += fe_cnt
+                out.add(fbody, a, fname)
             todo = sorted(t for t in outside if cs <= t < ce and t not in byaddr and not is_data(t))
             for t in todo:
                 byaddr[t] = {'address': t, 'end': ce, 'calls_to': [], 'entry_kind': 'start'}
@@ -544,9 +615,12 @@ def lift_module(path, catalog, args, out, extra_roots, build):
     for a in stubs:
         name = 'sub_%08X' % a
         out.add('void %s(void) { RECOMP_NOT_LIFTED(0x%08Xu); }\n' % (name, a), a, name)
-    print('[*]   lifted %d, %d outside targets added, %d stubs, %d errors, %d with no terminator'
-          % (len(chosen), added, len(stubs), errors, dirty))
-    return entry, {'lifted': len(chosen), 'stubs': len(stubs), 'errors': errors, 'no_terminator': dirty}
+    print('[*]   lifted %d (%d shared bodies covering %d aliases), %d outside targets added, '
+          '%d stubs, %d errors, %d with no terminator'
+          % (len(chosen), shared_bodies, aliases_folded, added, len(stubs), errors, dirty))
+    return entry, {'lifted': len(chosen), 'shared_bodies': shared_bodies,
+                   'aliases_folded': aliases_folded, 'stubs': len(stubs),
+                   'errors': errors, 'no_terminator': dirty}
 
 
 def main():
@@ -604,7 +678,8 @@ def main():
     t0 = time.time()
     out = Out(args.out, max_lines=args.max_lines, solo_lines=args.solo_lines, split=args.split)
     roots = [int(x, 0) for x in args.roots.split(',') if x.strip()]
-    entries_va, stats = [], {'lifted': 0, 'stubs': 0, 'errors': 0, 'no_terminator': 0}
+    entries_va, stats = [], {'lifted': 0, 'shared_bodies': 0, 'aliases_folded': 0,
+                             'stubs': 0, 'errors': 0, 'no_terminator': 0}
     for path, catalog, _, _, _ in build['modules']:
         entry, s = lift_module(path, catalog, args, out, roots, build)
         entries_va.append(entry)

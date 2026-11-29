@@ -563,6 +563,46 @@ class LiftCheck(unittest.TestCase):
             self.assertEqual(list(funcs), ['sub_0062343B'])
             self.assertEqual(dispatch, ['sub_0062343B'])
 
+    def test_shared_body_wrappers(self):
+        """shared static body_XXXXXXXX + 1-line wrappers hash body+wrapper, stay isolated from
+        preceding sub_*, and fail if a wrapper's local body is missing or a body is unused."""
+        with tempfile.TemporaryDirectory() as d:
+            gen, base, stats = os.path.join(d, 'gen'), os.path.join(d, 'b.json'), os.path.join(d, 's.json')
+            os.makedirs(gen)
+            json.dump({'lifted': 3, 'errors': 0, 'stubs': 0}, open(stats, 'w'))
+
+            def emit(body_line):
+                open(os.path.join(gen, 'recomp_0000.c'), 'w').write(
+                    '#include "recomp_types.h"\n\n'
+                    'void sub_00401000(void) {\n    eax = 1;\n}\n\n'
+                    'static void RECOMP_SHARED_CC body_00402000(uint32_t entry_va) {\n'
+                    '    %s\n}\n\n'
+                    'void sub_00402000(void) { body_00402000(0x00402000u); }\n'
+                    'void sub_00402010(void) { body_00402000(0x00402010u); }\n' % body_line)
+                open(os.path.join(gen, 'recomp_dispatch.c'), 'w').write(
+                    '{ 0x00401000u, sub_00401000 },\n'
+                    '{ 0x00402000u, sub_00402000 },\n'
+                    '{ 0x00402010u, sub_00402010 },\n')
+
+            emit('eax = 2;')
+            rep = lift_check.check(gen, stats, base)
+            self.assertTrue(rep['ok'], rep)
+            self.assertEqual(rep['shared_bodies'], 1)
+            # Changing only body_00402000 changes sub_00402000 and sub_00402010, NOT sub_00401000.
+            emit('eax = 3;')
+            rep2 = lift_check.check(gen, stats, base)
+            self.assertFalse(rep2['ok'])
+            self.assertEqual((rep2['identical'], rep2['changed']), (1, 2))
+            self.assertEqual(rep2['changed_names'], ['sub_00402000', 'sub_00402010'])
+
+            # Missing local shared body (wrapper in another file) must fail check().
+            open(os.path.join(gen, 'recomp_0001.c'), 'w').write(
+                'void sub_00402020(void) { body_00402000(0x00402020u); }\n')
+            open(os.path.join(gen, 'recomp_dispatch.c'), 'a').write('{ 0x00402020u, sub_00402020 },\n')
+            rep3 = lift_check.check(gen, stats, None)
+            self.assertFalse(rep3['ok'])
+            self.assertTrue(any('missing local shared body' in p for p in rep3['problems']), rep3['problems'])
+
 
 class BalancedLift(unittest.TestCase):
     @staticmethod
@@ -639,6 +679,31 @@ class BalancedLift(unittest.TestCase):
         self.assertEqual([len(ch) for _, ch in emitted_legacy], [4, 4, 4, 3])
         self.assertEqual([(a, n) for _, ch in emitted_legacy for _, a, n in ch],
                          [(a, n) for _, a, n in items])
+
+    def test_out_shared_cluster_stays_together_and_registers_all_entries(self):
+        import profile_report
+        shared_code = (
+            'static void RECOMP_SHARED_CC body_00401000(uint32_t entry_va) {\n'
+            + '    nop();\n' * 100
+            + '}\n\n'
+            'void sub_00401000(void) { body_00401000(0x00401000u); }\n'
+            'void sub_00401010(void) { body_00401000(0x00401010u); }\n'
+        )
+        emitted = []
+        out = run_lift.Out('unused', max_lines=150, solo_lines=120,
+                           writer=lambda path, idx, ch: emitted.append((idx, ch)))
+        out.add(shared_code, 0x00401000, 'sub_00401000',
+                extra_entries=[(0x00401010, 'sub_00401010')])
+        out.add(*self._fn(0x00402000, 40))
+        out.flush()
+        self.assertEqual(out.entries, [(0x00401000, 'sub_00401000'), (0x00401010, 'sub_00401010'),
+                                       (0x00402000, 'sub_00402000')])
+        # Shared body + both wrappers stay in one chunk together.
+        cluster_chunks = [ch for _, ch in emitted if any('body_00401000' in b for b, _, _ in ch)]
+        self.assertEqual(len(cluster_chunks), 1)
+        self.assertIn('void sub_00401010(void)', cluster_chunks[0][0][0])
+        self.assertEqual(profile_report.kind('swgbrecomp.exe', 'body_00401000', 'swgbrecomp.exe'), 'lifted')
+        self.assertEqual(profile_report.kind('swgbrecomp.exe', '@body_00401000@4', 'swgbrecomp.exe'), 'lifted')
 
 
 class ResCheck(unittest.TestCase):

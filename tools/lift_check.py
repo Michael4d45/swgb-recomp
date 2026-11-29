@@ -33,12 +33,15 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 FUNC = re.compile(rb'^void (sub_[0-9A-F]{8})\(void\) \{', re.M)   # also the host's one-liners (run_lift.py HLE)
+DEFN = re.compile(rb'^(?:static )?void (?:RECOMP_SHARED_CC )?((?:sub|body)_[0-9A-F]{8})\((?:void|uint32_t entry_va)\) \{', re.M)
+WRAP = re.compile(rb'^void (sub_[0-9A-F]{8})\(void\) \{ (body_[0-9A-F]{8})\(0x[0-9A-F]{8}u\); \}\s*$')
 DISPATCH = re.compile(rb'\{ 0x([0-9A-F]{8})u, (sub_[0-9A-F]{8}) \}')
 
 
-def scan(gen):
-    """{name: sha1} of every lifted function's C, and the dispatch table's names."""
+def scan_detail(gen):
+    """Scan generated `.c` files, hashing each `sub_*` (with its local shared `body_*` if wrapped)."""
     funcs, dispatch, files = {}, [], 0
+    shared_bodies, missing_bodies, unused_bodies = 0, [], []
     for fn in sorted(os.listdir(gen)):
         if not fn.endswith('.c'):
             continue
@@ -49,10 +52,37 @@ def scan(gen):
         if not fn.startswith('recomp_'):
             continue
         files += 1
-        starts = [(m.start(), m.group(1).decode()) for m in FUNC.finditer(data)]
+        starts = [(m.start(), m.group(1).decode()) for m in DEFN.finditer(data)]
+        file_bodies, file_subs = {}, []
         for k, (pos, name) in enumerate(starts):
             end = starts[k + 1][0] if k + 1 < len(starts) else len(data)
-            funcs[name] = hashlib.sha1(data[pos:end].rstrip()).hexdigest()[:16]
+            chunk = data[pos:end].rstrip()
+            if name.startswith('body_'):
+                file_bodies[name] = chunk
+            else:
+                file_subs.append((name, chunk))
+        shared_bodies += len(file_bodies)
+        used_bodies = set()
+        for name, chunk in file_subs:
+            m = WRAP.match(chunk)
+            if m:
+                bname = m.group(2).decode()
+                if bname not in file_bodies:
+                    missing_bodies.append('%s->%s(%s)' % (name, bname, fn))
+                    funcs[name] = hashlib.sha1(chunk).hexdigest()[:16]
+                else:
+                    used_bodies.add(bname)
+                    funcs[name] = hashlib.sha1(chunk + b'\n' + file_bodies[bname]).hexdigest()[:16]
+            else:
+                funcs[name] = hashlib.sha1(chunk).hexdigest()[:16]
+        for bname in sorted(set(file_bodies) - used_bodies):
+            unused_bodies.append('%s(%s)' % (bname, fn))
+    return funcs, dispatch, files, shared_bodies, missing_bodies, unused_bodies
+
+
+def scan(gen):
+    """{name: sha1} of every lifted function's C, and the dispatch table's names."""
+    funcs, dispatch, files, _, _, _ = scan_detail(gen)
     return funcs, dispatch, files
 
 
@@ -67,15 +97,21 @@ def check(gen, stats_path, baseline_path, save=False):
     if not os.path.isdir(gen):
         rep.update(ok=None, skipped='no lift at %s' % gen)
         return rep
-    funcs, dispatch, files = scan(gen)
-    rep.update(functions=len(dispatch), bodies=len(funcs), files=files)
-    rep['lines'].append('%d functions in the dispatch table, %d bodies in %d files' % (len(dispatch), len(funcs), files))
+    funcs, dispatch, files, shared_bodies, missing_bodies, unused_bodies = scan_detail(gen)
+    rep.update(functions=len(dispatch), bodies=len(funcs), files=files, shared_bodies=shared_bodies)
+    extra_note = ', %d shared bodies' % shared_bodies if shared_bodies else ''
+    rep['lines'].append('%d functions in the dispatch table, %d bodies in %d files%s'
+                        % (len(dispatch), len(funcs), files, extra_note))
     missing = sorted(set(dispatch) - set(funcs))
     extra = sorted(set(funcs) - set(dispatch))
     if missing:
         bad('%d in the dispatch table without a body: %s' % (len(missing), ' '.join(missing[:8])))
     if extra:
         bad('%d bodies not in the dispatch table: %s' % (len(extra), ' '.join(extra[:8])))
+    if missing_bodies:
+        bad('%d wrappers missing local shared body: %s' % (len(missing_bodies), ' '.join(missing_bodies[:8])))
+    if unused_bodies:
+        bad('%d unused shared bodies: %s' % (len(unused_bodies), ' '.join(unused_bodies[:8])))
     if stats_path and os.path.exists(stats_path):
         st = json.load(open(stats_path))
         rep['stats'] = st

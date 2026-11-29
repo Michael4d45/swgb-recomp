@@ -136,6 +136,21 @@ versions follow [SemVer](https://semver.org/).
 - Split `tools/test.py` into focused modules under `tools/checks/` (`common.py`,
   `unit.py`, `smoke.py`, `functional.py`, `soak.py`, `report.py`), preserving
   CLI flags, exit codes, `summary.json` schema, and `tests/unit/test_tools.py`.
+- Shared-body alias deduplication (`pcrecomp` pin `46c2b56`, `run_lift.py`,
+  `tools/lift_check.py`, `tools/profile_report.py`, `cmake/linux-i386.cmake`):
+  group subset aliases/splits into a single `static void RECOMP_SHARED_CC
+  body_XXXXXXXX(uint32_t entry_va)` with a top-level `switch (entry_va)` and
+  1-line `void sub_XXXXXXXX(void)` wrappers in the same balanced `.c` file,
+  preserving true `g_cur_func` entry VAs, guarded EH frames (`_eh_active`),
+  and O(1)-stack sibling tail calls on MSVC `/O2` and Clang `-m32 -fno-pie`.
+  Cuts generated C by 3.0x (`5.42M -> 1.80M` lines / `248 -> 83.6 MB` base,
+  `5.54M -> 1.82M` lines / `253 -> 84.2 MB` CC across `24` files each),
+  shrinks `swgb*_gen.lib` by 2.9–3.0x (`409 -> 139 MB` base, `417 -> 140 MB`
+  CC) and executables by 3.1–3.2x (`130.3 -> 41.8 MB` base, `133.5 -> 42.1 MB`
+  CC), and cuts summed `/O2` compile CPU 2.1–3.6x with neutral runtime
+  performance (`late1440` ratio `1.014`), 15-min mixed-build LAN determinism
+  PASS (`206/206` sync records), and `66/66` Windows functional gate PASS
+  ([docs/performance.md](docs/performance.md)).
 - Presenter (`scaler.c`, `present.c`, `present_d3d.c`): convert and scale only
   changed rows inside the row-diff loop instead of the full `[y0, y1)` bounding
   box, and upload up to 16 coalesced dirty vertical bands (`SCALER_BAND_GAP` =
