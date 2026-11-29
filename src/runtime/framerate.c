@@ -44,23 +44,42 @@
 #include "softdd_int.h"
 #include "framerate.h"
 #include "present.h"
+#include "smooth.h"
 
 #define ARG(n) MEM32(g_esp + 4 + 4 * (n))
 
 static int    g_log;             /* --fps-log */
-static double g_fps;             /* --fps N; 0: the display's refresh (present.c) */
+static double g_fps;             /* --fps N; 0: tick-paced / display refresh (present.c) */
 static int    g_pace = 1;        /* --fps off: 0, the game's own rate and its spin */
+static int    g_no_tick_pace;    /* SWGB_NO_TICK_PACE: always pace at display refresh */
 
 /* ---- the engine's state, read from guest memory ----------------------------- */
-#define GAME          G_GAME        /* the game object */
-#define SCREEN_VTABLE G_SCREEN_VTABLE   /* set by its constructor */
-#define SCREEN_GATE   G_SCREEN_GATE /* ms between passes; from [[game+0x24]+0x888] */
-#define SCREEN_LAST   G_SCREEN_LAST /* timeGetTime of the last pass */
-#define WORLD_TIME    0x10          /* game ms */
-#define WORLD_SPEED   0x24          /* float: 1.5 is Normal */
+#define GAME             G_GAME          /* the game object */
+#define GAME_MP          0x9AE           /* byte: nonzero in multiplayer (RGE_Base_Game::multiplayerGame) */
+#define SCREEN_VTABLE    G_SCREEN_VTABLE /* set by its constructor */
+#define SCREEN_GATE      G_SCREEN_GATE   /* ms between passes; from [[game+0x24]+0x888] */
+#define SCREEN_LAST      G_SCREEN_LAST   /* timeGetTime of the last pass */
+#define WORLD_TIME       0x10            /* game ms */
+#define WORLD_STEP_T     G_WORLD_STEP_T  /* timeGetTime of the last world step (0x20) */
+#define WORLD_SPEED      0x24            /* float: 1.5 is Normal */
+#define VIEW_ORIGIN_X    0xF8            /* RGE_View::map_scr_x_offset */
+#define VIEW_ORIGIN_Y    0xFC            /* RGE_View::map_scr_y_offset */
+#define VIEW_AUTO_SCROLL 0xD44           /* RGE_Main_View: edge-scroll active flag */
+#define VIEW_KEY_SCROLL  0xD60           /* RGE_Main_View: arrow-key scroll active flag */
+
+#define SIM_STEP_MS      50u             /* RGE_Game_World::update minimum real-time step (0x32) */
+#define ACTIVE_GRACE_MS  250u            /* ms of full-refresh responsiveness after input/scroll/transition */
+#define IDLE_FALLBACK_MS 50u             /* idle ceiling when paused or stalled (20 Hz; wakes on input) */
+#define STEP_STALE_MS    200u            /* step older than this: paused or waiting on UI */
+
+static uint8_t guest_read8(uint32_t va) {
+    uint32_t w = guest_read32(va & ~3u);
+    return (uint8_t)(w >> ((va & 3u) * 8u));
+}
 
 static uint32_t world_of(void) { uint32_t g = guest_read32(GAME); return g ? guest_read32(g + G_GAME_WORLD) : 0; }
 static uint32_t mode_of(void)  { uint32_t g = guest_read32(GAME); return g ? guest_read32(g + G_GAME_MODE) : 0; }
+static int is_multiplayer(void) { uint32_t g = guest_read32(GAME); return g ? guest_read8(g + GAME_MP) != 0 : 0; }
 
 /* The game screen, only in game and only if it is one: the pointer outlives
  * a game. */
@@ -253,9 +272,46 @@ static void watch_world(void) {
     last = wt;
 }
 
-/* ---- --fps N ------------------------------------------------------------------ */
-static double g_due;          /* timeGetTime ms when the next pass may start */
-static uint32_t g_seen;       /* the screen's last pass, as the host last saw it */
+/* ---- --fps N and tick-aware pacing ------------------------------------------ */
+static double   g_due;           /* timeGetTime ms when the next pass may start */
+static uint32_t g_seen;          /* the screen's last pass, as the host last saw it */
+static uint32_t g_sc_seen;       /* last game_screen() pointer */
+static uint32_t g_mode_seen;     /* last game mode (detect pause / mode changes) */
+static uint32_t g_view_seen;     /* last main_view pointer */
+static uint32_t g_view_ox, g_view_oy;
+static DWORD    g_active_until;  /* timeGetTime deadline for full-refresh responsiveness */
+static int      g_active_set;    /* nonzero once g_active_until is armed */
+static int      g_tick_paced;    /* 1 if the previous pace() call used tick-locked sleep */
+static uint32_t g_step_seen;     /* last [world + WORLD_STEP_T] observed */
+static int      g_step_stalled;  /* passes run past next_step without step_t advancing */
+
+static int is_interactive_msg(UINT m) {
+    if (m >= WM_KEYFIRST && m <= WM_KEYLAST) return 1;
+    if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) return 1;
+    if (m >= WM_NCMOUSEMOVE && m <= WM_NCMBUTTONDBLCLK) return 1;
+    switch (m) {
+    case WM_PAINT:
+    case WM_SIZE:
+    case WM_MOVE:
+    case WM_ACTIVATE:
+    case WM_ACTIVATEAPP:
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+    case WM_SETCURSOR:
+    case WM_COMMAND:
+    case WM_SYSCOMMAND:
+    case WM_HOTKEY:
+    case WM_DISPLAYCHANGE:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void mark_active(DWORD now) {
+    g_active_until = now + ACTIVE_GRACE_MS;
+    g_active_set = 1;
+}
 
 /* With the machine let go: input or a sent message ends the wait early. */
 static void wait_ms(DWORD ms) {
@@ -269,19 +325,113 @@ static void wait_ms(DWORD ms) {
 /* Called when the game's PeekMessage found nothing, so its idle is next. */
 static void pace(void) {
     uint32_t sc = game_screen();
-    double fps = g_fps > 0 ? g_fps : present_refresh_hz();   /* the default: no frame is drawn that is never shown */
+    double fps = g_fps > 0 ? g_fps : present_refresh_hz();   /* the default ceiling: no frame is drawn that is never shown */
     if (!(g_fps > 0)) fps = fps < 30 ? 30 : fps > 1000 ? 1000 : fps;
     double period = 1000.0 / fps;
     DWORD now = timeGetTime();
-    if (!sc) { g_seen = 0; wait_ms(1); return; }   /* menus: draw on change only; just yield */
+    if (!sc) {
+        g_seen = 0;
+        g_sc_seen = 0;
+        g_mode_seen = 0;
+        g_view_seen = 0;
+        g_tick_paced = 0;
+        g_step_seen = 0;
+        g_step_stalled = 0;
+        wait_ms(1);
+        return;   /* menus: draw on change only; just yield */
+    }
+    uint32_t mode = mode_of();
     uint32_t last = MEM32(sc + SCREEN_LAST);
+    int pass_ran = g_seen && last != g_seen;
+
+    /* Screen/mode transitions and active camera scrolling stay at full refresh. */
+    if (!g_seen || sc != g_sc_seen || mode != g_mode_seen) {
+        mark_active(now);
+        g_sc_seen = sc;
+        g_mode_seen = mode;
+    }
+    uint32_t view = guest_read32(sc + G_SCREEN_IFACE);
+    if (view) {
+        uint32_t ox = guest_read32(view + VIEW_ORIGIN_X);
+        uint32_t oy = guest_read32(view + VIEW_ORIGIN_Y);
+        if (guest_read32(view + VIEW_AUTO_SCROLL) ||
+            guest_read32(view + VIEW_KEY_SCROLL) ||
+            (g_view_seen == view && (ox != g_view_ox || oy != g_view_oy))) {
+            mark_active(now);
+        }
+        g_view_seen = view;
+        g_view_ox = ox;
+        g_view_oy = oy;
+    } else {
+        g_view_seen = 0;
+    }
+
     if (!g_seen) g_due = last + period;
-    else if (last != g_seen) {                       /* a pass ran: the next one is a period on */
-        g_due += period;
-        if (g_due < (double)now - period) g_due = now;   /* fell behind: no catching up */
+    else if (pass_ran) {                             /* a pass ran: the next one is a period on */
+        if (g_tick_paced) g_due = last + period;
+        else {
+            g_due += period;
+            if (g_due < (double)now - period) g_due = now;   /* fell behind: no catching up */
+        }
+    } else if (g_tick_paced && g_due > (double)now + period) {
+        /* Woke early from tick sleep (input or --smooth toggle): draw promptly. */
+        g_due = now;
     }
     g_seen = last;
+
+    /* Without --smooth (and without an explicit --fps N), the single-player
+     * simulation only steps every 50 ms (20 Hz). Skip redundant full-frame
+     * redraws between ticks while idle; keep full display-refresh rate for
+     * --smooth, explicit --fps N, multiplayer, input/hover/UI, and scrolling. */
+    int active = g_active_set && (int32_t)(g_active_until - now) > 0;
+    int tick_mode = !(g_fps > 0) && !g_no_tick_pace && !smooth_on && !smooth_hooked &&
+                    !softdd_stop_after && !present_wshot_pending() &&
+                    !active && !is_multiplayer();
+
     DWORD due = (DWORD)ceil(g_due);
+    if (tick_mode) {
+        uint32_t w = world_of();
+        uint32_t step_t = w ? guest_read32(w + WORLD_STEP_T) : 0;
+        int step_changed = (step_t != g_step_seen);
+        if (step_changed) {
+            g_step_seen = step_t;
+            g_step_stalled = 0;
+        }
+        DWORD tick_due;
+        if (w && step_t && (uint32_t)(now - step_t) < STEP_STALE_MS) {
+            DWORD next_step = step_t + SIM_STEP_MS;
+            if ((int32_t)(last - step_t) < 0) {
+                /* World stepped, haven't drawn this step yet: draw immediately. */
+                tick_due = now;
+            } else if ((int32_t)(next_step - now) > 0) {
+                /* Already drew this step: wake right on the next 20 Hz tick. */
+                tick_due = next_step;
+            } else if (!g_step_stalled) {
+                /* Reached next_step (or recovered from a hitch): let the engine
+                 * step once; if a pass ran without step_t advancing, treat as paused. */
+                if (pass_ran && !step_changed) g_step_stalled = 1;
+                tick_due = g_step_stalled ? last + IDLE_FALLBACK_MS : now;
+            } else {
+                /* Engine ran past next_step without advancing (paused / dialog):
+                 * cap idle redraws at 20 Hz; any input wakes immediately. */
+                tick_due = last + IDLE_FALLBACK_MS;
+            }
+        } else {
+            /* No world or step timestamp is stale (paused / modal / transition). */
+            tick_due = last + IDLE_FALLBACK_MS;
+        }
+        if ((int32_t)(tick_due - due) > 0) due = tick_due;
+        g_due = due;
+        g_tick_paced = 1;
+    } else {
+        if (g_tick_paced && (int32_t)(due - now) > (int32_t)ceil(period)) {
+            due = now;
+            g_due = now;
+        }
+        g_tick_paced = 0;
+        g_step_stalled = 0;
+    }
+
     MEM32(sc + SCREEN_GATE) = (int32_t)(due - last) > 0 ? due - last : 0;
     if ((int32_t)(due - now) > 0) wait_ms(due - now);
 }
@@ -300,7 +450,10 @@ void framerate_PeekMessageA(void) {
     DWORD err = GetLastError();
     mach_enter();
     g_esp = esp;
-    if (!r) {
+    if (r) {
+        if (g_pace && msg && is_interactive_msg(msg->message))
+            mark_active(timeGetTime());
+    } else {
         if (g_log) watch_world();
         if (g_pace) pace();
     }
@@ -391,10 +544,14 @@ int framerate_arg(int argc, char** argv, int i) {
 
 void framerate_start(void) {
     InitializeCriticalSection(&g_cs);
+    char v[16];
+    DWORD n = GetEnvironmentVariableA("SWGB_NO_TICK_PACE", v, sizeof v);
+    g_no_tick_pace = n > 0 && strcmp(v, "0") != 0;
     if (g_pace) {
         timeBeginPeriod(1);   /* waits to the millisecond */
         if (g_fps > 0) printf("  frame rate: %.0f a second in game (--fps)\n", g_fps);
-        else printf("  frame rate: the display's refresh in game (--fps N to choose, --fps off for the game's own)\n");
+        else if (g_no_tick_pace) printf("  frame rate: the display's refresh in game (SWGB_NO_TICK_PACE)\n");
+        else printf("  frame rate: tick-paced in game when --smooth is off, display refresh on input/scroll/--smooth (--fps N to choose, --fps off for the game's own)\n");
     }
     if (g_log) {
         stack_init();
