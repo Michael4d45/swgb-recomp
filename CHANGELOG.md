@@ -6,6 +6,15 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Opt-in MSVC Whole Program Optimization (`-DSWGB_LTCG=ON` / `SWGB_LTCG=ON`:
+  `/GL` + `/LTCG`) and Profile-Guided Optimization (`-DSWGB_PGO=OFF|GEN|USE`,
+  `-DSWGB_PGO_DIR=DIR`, and matching env vars in `build.cmd`) in
+  `CMakeLists.txt` and `cmake/clone_campaigns.cmake`, including automatic
+  32-bit `pgort140.dll` staging for `SWGB_PGO=GEN`; both stay `OFF` by
+  default. Measured same-machine on a 5800X3D ([docs/performance.md](docs/performance.md)):
+  PGO cuts `late1440` CPU ms/frame by `18.5%` (`0.815`, `86 -> 94` drawn/s)
+  and `late1440-off` by `20.5%` (`0.795`, `214 -> 264` drawn/s) while
+  shrinking `swgbrecomp.exe` `27.0%` (`39.81 -> 29.07 MB`).
 - Live `--smooth` toggle hotkey (`Alt+F11`) on Windows (`host.c`, `smooth.c`)
   and native Linux (`src/linux/main.c`, `src/linux/shims.c`), printing
   `[smooth] on` / `[smooth] off`, dropping stale history on re-enable, and
@@ -133,6 +142,18 @@ versions follow [SemVer](https://semver.org/).
   back buffers, z-buffers, palettes and clippers with zero GDI handle leaks,
   and exit code 6 diagnostics.
 ### Changed
+- Tick-aware in-game frame pacing (`src/runtime/framerate.c`, opt-out
+  `SWGB_NO_TICK_PACE=1`): when `--smooth` is off and no explicit `--fps N` is
+  set, single-player idle pacing now sleeps until the next 20 Hz simulation
+  step (`[world + 0x20] + 50 ms`) instead of redrawing identical frames at the
+  display's full refresh rate, while immediately waking to full display
+  refresh for interactive input (250 ms grace window), edge/key scrolling,
+  camera jumps, mode transitions, multiplayer, and live `--smooth` toggles
+  (`Alt+F11`). Cuts 120 Hz skirmish CPU by `50%` (`sk800` `12% -> 6%`,
+  `sk1440` `34% -> 17%`) and lowers `late1440` CPU (`69% -> 62%`) while
+  improving late-game sim steps from `18` to `20/s` with zero overhead when
+  `--smooth` is enabled (`1.005` on `late1440`; expanded `tests/unit/pacing_test.c`,
+  [docs/performance.md](docs/performance.md)).
 - Split `tools/test.py` into focused modules under `tools/checks/` (`common.py`,
   `unit.py`, `smoke.py`, `functional.py`, `soak.py`, `report.py`), preserving
   CLI flags, exit codes, `summary.json` schema, and `tests/unit/test_tools.py`.

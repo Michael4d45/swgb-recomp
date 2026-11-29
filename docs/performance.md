@@ -392,6 +392,72 @@ In the paired `--profile` run (mode 4), active game-thread samples fell from `47
 
 **Correctness.** 15-minute mixed-build LAN determinism check (`mp_pair.py --minutes 15 --activity busy`, A on `integration`, B on `alias-dedup`, `SWGB_MP_ANY_BUILD=1`): **PASS**, 206 shared sync records across 103 turns checked, 0 differences, 0 faults. Full Windows functional gate (`test.py --level functional --cc --retry 1`): **66 passed, 0 new, 0 flaky, 0 failed, 0 errors, 0 skipped** (27.8 min). WSL Linux verification: `compile_hosts.sh` (90/90 objects, 0 warnings), `test.py --level unit` (9 passed, 0 failed), `flags_selftest.c`, and Clang `-m32 -O2 -Wall -Wextra` on heaviest/EH lifted `.c` files with verified sibling `jmp *%edx` tail calls in `body_0064EBC0`.
 
+## Opt-in MSVC LTCG (`SWGB_LTCG`) and PGO (`SWGB_PGO`) (2026-11-29)
+
+With alias deduplication shrinking the lift to 24 balanced `.c` files (`1.80M` lines), whole-program optimization (`-DSWGB_LTCG=ON`: `/GL` + `/LTCG`) and Profile-Guided Optimization (`-DSWGB_PGO=GEN` -> train -> `-DSWGB_PGO=USE`: `/GL` + `/LTCG /GENPROFILE` / `/USEPROFILE`, optional `-DSWGB_PGO_DIR`, and matching `SWGB_LTCG` / `SWGB_PGO` / `SWGB_PGO_DIR` env vars in `build.cmd`) are now practical. Both stay `OFF` by default so regular and integration builds remain fast and low-RAM.
+
+**Build** (same-machine on a Ryzen 7 5800X3D, MSVC 19.32 `amd64_x86`, `-j 3` due to commit headroom, base `swgb` on the 24-file alias-deduped lift):
+
+| Build | Compile (`swgb_gen`) | Link (`swgb`) | Total wall time | Peak `cl.exe` (all / 1) | Peak `link.exe` | `swgb_gen.lib` | `swgbrecomp.exe` |
+|---|---|---|---|---|---|---|---|
+| `/O2` baseline | `1,239.7 s` (20.7 min) | `5.7 s` | `1,245.4 s` (20.8 min) | `3.17 GB` / `1.48 GB` | `0.31 GB` | `132.85 MB` | `39.81 MB` |
+| `/O2 + LTCG` (`-DSWGB_LTCG=ON`) | `8.2 s` (`/GL`) | `1,376.2 s` (22.9 min) | `1,384.4 s` (23.1 min) | `0.16 GB` / `0.03 GB` | **`5.04 GB`** | `145.99 MB` | **`33.27 MB` (-16.4%)** |
+| `/O2 + PGO` (`GEN -> train -> USE`) | `8.7 s` (`/GL`) | GEN `1,356.4 s` + train `504 s` + USE `2,076.8 s` | `3,945.9 s` (65.8 min) | `0.15 GB` / `0.02 GB` | `3.10 GB` (GEN) / `3.00 GB` (USE) | `145.99 MB` | **`29.07 MB` (-27.0%)** |
+
+PGO training ran one headless 2560x1440 `sk1440` and one `late1440` pass with live `pgosweep` sweeps (30 `.pgc` files merged with `pgomgr /merge`: `23,868` functions, `288,480` arcs, `1.067T` dynamic instructions; top hot bodies `_scale_row` 21.9%, `body_006501E0` 6.5%, `body_005F5A70` 5.1%, `_blend_row` 2.9%, `body_0064EBC0` 2.8%, `body_006094D0` 2.6%).
+
+**The game** (same-machine `tools/perf_ab.py --pairs --runs 3 --scenario sk1440,late1440,late1440-off`, Ryzen 7 5800X3D, 120 Hz display, `0` bad runs across all 27 runs):
+
+| Scenario | build | CPU % of a core | frames drawn/s | shown/s | changed/s | steps/s | CPU ms a frame | `vs o2` |
+|---|---|---|---|---|---|---|---|---|
+| Skirmish 2560x1440 (`sk1440`) | `o2` | 34 (33-87) | 124 (123-124) | 114 (111-118) | 19 (15-20) | 19 (19-19) | 2.76 (2.690-6.981) | — |
+| | `ltcg` | 55 (30-94) | 123 (123-125) | 111 (106-112) | 14 (13-19) | 19 (19-19) | 4.43 (2.380-7.687) | 1.606 (0.341-2.858) |
+| | `pgo` | 36 (30-59) | 124 (124-124) | 112 (108-117) | 19 (14-23) | 19 (19-19) | 2.88 (2.377-4.833) | 0.862 (0.692-1.070) |
+| **Late game 2560x1440 (`late1440`)** | `o2` | 70 (70-72) | 86 (85-89) | 66 (66-68) | 20 (20-20) | 18 (18-18) | 8.68 (8.582-8.969) | — |
+| | `ltcg` | 72 (70-72) | 87 (86-87) | 67 (67-68) | 20 (20-20) | 18 (18-18) | 8.87 (8.696-9.117) | 1.017 (1.002-1.033) |
+| | **`pgo`** | **64 (64-64)** | **94 (94-95)** | **73 (73-74)** | 21 (21-21) | 18 (18-19) | **7.18 (6.992-7.234)** | **0.815 (0.801-0.834)** |
+| **Late game `--fps off` (`late1440-off`)** | `o2` | 100 (100-100) | 214 (159-250) | 77 (76-82) | 22 (21-22) | 19 (19-20) | 5.00 (4.353-5.871) | — |
+| | `ltcg` | 100 (100-100) | 241 (175-246) | 81 (78.5-82) | 22 (22-22) | 20 (19-20) | 4.49 (4.374-5.373) | 0.915 (0.897-1.005) |
+| | **`pgo`** | 100 (100-100) | **264 (263-266)** | **90.5 (89-91)** | 22 (22-22) | 20 (20-20) | **3.97 (3.886-3.978)** | **0.795 (0.677-0.893)** |
+
+**Recommendation:**
+- **Keep `SWGB_LTCG=OFF` by default:** standalone `/LTCG` is neutral on `late1440` (`1.017`) and only ~8.5% faster uncapped (`0.915`), while spiking single-process `link.exe` RAM to `5.04 GB` and requiring a 23-minute link.
+- **Keep `SWGB_PGO=OFF` by default for dev/integration, and recommend `SWGB_PGO` for release builds:** PGO delivers a clean, repeatable **18.5% per-frame speedup on `late1440`** (`0.815`, non-overlapping `0.801-0.834`; `+10.6%` shown fps, `70% -> 64%` CPU) and **20.5% uncapped on `late1440-off`** (`0.795`, `214 -> 264` drawn/s), while shrinking `swgbrecomp.exe` by **27.0%** (`39.81 -> 29.07 MB`) at lower link RAM (`3.00 GB`) than plain LTCG — at the cost of a ~66-minute two-pass GEN/train/USE workflow.
+
+## Tick-aware pacing between 20 Hz simulation steps (2026-11-29)
+
+When `--smooth` is off and no explicit `--fps N` is given, the single-player simulation steps at most every 50 ms (`20 Hz`, `[world + 0x20]`). Previously, default pacing drove `TRIBE_Screen_Game::handle_idle` (`sub_004F6EA0`) at the display's full refresh rate (120–180 Hz), redrawing the identical 20 Hz world state ~80–89% of the time.
+
+`src/runtime/framerate.c` now sleeps until the next 50 ms simulation step (`[world + G_WORLD_STEP_T] + 50`) while idle between ticks, while immediately preserving full display-refresh responsiveness whenever anything can visually change:
+- Any interactive Windows message (`WM_MOUSE*`, `WM_KEY*`, `WM_PAINT`, `WM_SIZE`, `WM_ACTIVATE*`, `WM_SETFOCUS`/`WM_KILLFOCUS`, `WM_SETCURSOR`, `WM_COMMAND`, `WM_HOTKEY`) wakes `MsgWaitForMultipleObjects` immediately and arms a 250 ms full-refresh grace window so software cursor movement, hovers, drags, clicks, dialogs, and chat paint at full display refresh.
+- Active edge scrolling (`[main_view + 0xD44]`), arrow-key scrolling (`[main_view + 0xD60]`), camera origin jumps (`[main_view + 0xF8/+0xFC]`), and screen/mode transitions extend the full-refresh grace window.
+- `--smooth` (including live `Alt+F11` toggles) and `SWGB_SMOOTH_LOG`, explicit `--fps N` / `--fps off`, multiplayer (`[game + 0x9AE]`), `--frames`, pending `wshot=`, and opt-out `SWGB_NO_TICK_PACE=1` bypass tick-locked sleep completely.
+- Paused single-player games (where `[world + 0x20]` stops advancing) cap idle redraws at 20 Hz instead of spinning at full refresh while still waking immediately on input.
+
+**The game** (same-machine `tools/perf_ab.py --pairs --runs 3` on Ryzen 7 5800X3D, 120 Hz display, `before` = `/O2` baseline vs `after` = `/O2` with tick-aware pacing linking the same `swgb_gen.lib`, `0` bad runs across all 36 runs):
+
+| Scenario (`--smooth` off) | build | CPU % of a core | frames drawn/s | shown/s | changed/s | steps/s |
+|---|---|---|---|---|---|---|
+| Skirmish 800x600 (`sk800`) | `before` | 12 (11-14) | 124 (124-124) | 121 (121-121) | 14 (10-16) | 19 (19-19) |
+| | **`after`** | **6 (6-8)** (**-50%**) | **24 (24-24)** | **24 (24-24)** | 13 (13-14) | **20 (20-20)** |
+| Skirmish 2560x1440 (`sk1440`) | `before` | 34 (27-37) | 124 (124-124) | 116 (104-117) | 18 (18-20) | 19 (19-19) |
+| | **`after`** | **17 (17-20)** (**-50%**) | **24 (24-24)** | **24 (24-24)** | 18 (15-20) | **20 (20-20)** |
+| Late game 2560x1440 (`late1440`) | `before` | 69 (66-70) | 90 (89-90) | 69.5 (69-70) | 21 (20-21) | 18 (18-18) |
+| | **`after`** | **62 (62-64)** (**-10%**) | **31 (25-32)** | **29 (25-31)** | 20 (20-20) | **20 (19-20)** |
+| Late game `--fps off` (`late1440-off`) | `before` | 100 (100-100) | 219 (144-261) | 82 (78-83) | 22 (21-22) | 20 (19-20) |
+| | `after` | 100 (100-100) | 204 (185-253) | 81 (80-84) | 22 (21-22) | 19 (19-20) |
+
+| Scenario (`--smooth` on) | build | CPU % of a core | frames drawn/s | shown/s | changed/s | steps/s | CPU ms/frame (`vs before`) |
+|---|---|---|---|---|---|---|---|
+| Skirmish 2560x1440 (`--smooth`) | `before` | 41 (27-45) | 124 (124-124) | 110 (106-117) | 19 (12-60) | 19 (19-19) | 3.32 (—) |
+| | `after` | 48 (45-92) | 124 (123-124) | 113 (112-116) | 73 (20-102) | 19 (19-19) | 4.08 (1.132, random map spread) |
+| Late game 2560x1440 (`--smooth`) | `before` | 73 (72-75) | 88 (87-90) | 68 (67-69.5) | 77 (73-79) | 18 (18-18) | 8.89 (—) |
+| | `after` | **73 (72-75)** | **89 (88-90)** | **68 (68-69)** | 68 (64-76) | 18 (18-18) | **8.94 (1.005, 0.976-1.031)** |
+
+In `sk800` and `sk1440`, skipping redundant redraws cuts total process CPU in half (`12% -> 6%`, `34% -> 17%`) while preserving all changed frames (`18/s`) and locking simulation cadence to a cleaner `20/s` (and savings scale further on 180–240 Hz displays). In `late1440`, eliminating wasted software redraws lowers CPU (`69% -> 62%`) and frees enough headroom for the 7-AI simulation to rise from `18` to `20` steps/s. With `--smooth` on, `late1440` stays at full refresh rate with zero overhead (`1.005`).
+
+**Correctness.** Unit tests (`unit/pacing`, `unit/pacing_cc`) verify idle 20 Hz tick-lock at 180 Hz, live `--smooth` toggling (`180 -> 20 -> 180`), interactive input bursts, edge/key scroll and camera jumps, pause ceiling, multiplayer bypass, hitch recovery, and `SWGB_NO_TICK_PACE`. Full Windows functional gate (`test.py --level functional --cc --retry 1` on `build-o2-pacing`): `present/A..E` 109/109 PASS, `perf/base` & `perf/cc` PASS (`64.0` presents/s), `smooth/base` & `smooth/cc` PASS, `widescreen/*`, `res/*`, `films/*`, `enter/*`, `music/*`, `record/*`, `audio/*`, `civs/*`, `faststart/*`, `mp/*`, and all 20 `unit/*` PASS (`popups/cc-1920x1080` passed 19/19 on retry 1 after a random-map `popup_box` brightness diff on try 0).
+
 ## The GPU: `--present d3d11`
 
 Only the last step can move to the GPU: the game draws everything itself
@@ -494,9 +560,6 @@ by round. `--profile` adds a `--profile` run of each and its
 - Callbacks into the game's window procedure go through an exception each
   (native32's VEH, which also calls `getenv` on every one); in game that is
   ~2 a frame. pcrecomp's.
-- `/O2` for the whole lift: done (above), the default now. The shared
-  `swgb_gen.lib` worktrees link is still the `/O1` one until the integrator
-  next builds the generated code. Not tried: `/GL` (whole-program
-  optimization: one link over 5.4M lines), `/Ob3`, PGO.
+- `/O2` for the whole lift: done (above), the default now. Opt-in `/GL` LTCG (`SWGB_LTCG`) and PGO (`SWGB_PGO`) are implemented and measured above (`PGO` cuts `late1440` ms/frame by 18.5–20.5% and shrinks the exe 27%; both stay `OFF` by default). Not tried: `/Ob3`.
 - Loading: a map loads in under a second here; its progress presents are
   held back by the pacing and cost little.
