@@ -17,7 +17,7 @@
 
 PCRECOMP_PIN_URL=https://github.com/Michael4d45/pcrecomp.git
 PCRECOMP_PIN_BRANCH=swgb-linux-palette
-PCRECOMP_PIN=e70a0abbdfd6a8144a458cd0ff0fea6642dea216
+PCRECOMP_PIN=bf4a7a1640daf0e540d948bb0faa73d21cca2598
 
 # 0 when $1 is a git checkout whose HEAD has the pinned commit in its history.
 pcrecomp_pin_ok() {

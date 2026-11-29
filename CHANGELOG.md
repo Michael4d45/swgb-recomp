@@ -90,6 +90,13 @@ versions follow [SemVer](https://semver.org/).
   `tools/compile_hosts.sh`: every object of `swgbrecomp` and
   `swgbrecomp_cc`, no lift), so a broken host source fails a check.
 ### Changed
+- Bumped `pcrecomp` pin (`tools/pcrecomp_pin.sh`, `bf4a7a1`) to split
+  `recomp_cond` into inline per-condition fast paths with an out-of-line
+  `recomp_cond_slow()` fallback and fix MSVC sibling tail-call elimination in
+  `RECOMP_TAIL_CALL` (`RECOMP_ITAIL_EH` for EH-framed functions), cutting
+  `recomp_cond` from ~26% of game-thread samples to <2%, reducing 2560x1440
+  CPU ms/frame by 29–39% (`late1440-off` 179 -> 318 drawn fps), and adding
+  `late1440-off` to `tools/perf_ab.py` ([docs/performance.md](docs/performance.md)).
 - Shared platform-neutral host code across Windows (`src/runtime`) and native
   Linux/macOS (`src/linux`): `keyscript.c` (window places, script runner and
   `--keys-live`), `profile_core.c` (`--profile` scan, sample table, file
