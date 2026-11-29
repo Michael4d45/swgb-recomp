@@ -10,11 +10,12 @@ it describe each tool on its own.
 ```
 py -3 tools\test.py --level unit|smoke|functional|soak|real [--build DIR] [--cc|--no-cc] [--jobs N]
                     [--only PATTERN,...] [--just] [--list] [--update-baselines] [--results DIR]
+                    [--prefix NAME] [--port-base N]
 ```
 
 | Level | Name | Time | What it runs | Needs |
 |---|---|---|---|---|
-| L0 | `unit` | 25 s | The host's C units, built with `cl` and run (below), and `tests/unit/test_tools.py` (`tools/swgb`'s screens, paths and game folders, soak.py's scripts and log reading, `lift_check.py`, `res_check.py`'s places and shot readers, this runner's image and `--fps-log` readers) | Visual Studio, a pcrecomp checkout (its headers only). No game, no lift. |
+| L0 | `unit` | 25 s | The host's C units, built and run via CMake and `ctest` (`tests/CMakeLists.txt`, `tools/checks/unit.py`), and `tests/unit/test_tools.py` (`tools/swgb`'s screens, paths and game folders, soak.py's scripts and log reading, `lift_check.py`, `res_check.py`'s places and shot readers, this runner's image and `--fps-log` readers, `mp_pair.py`'s port and sync compare) | Visual Studio (or clang `-m32` on Linux/macOS), CMake, a pcrecomp checkout (its headers only). No game, no lift. |
 | L1 | `smoke` | 2-2.5 min | L0, then for each game (base and Clone Campaigns): `conformance.py`; menu -> Standard Game -> a skirmish with four shots (menu, setup, map, command center selected), no unresolved call, fault or stub, 800x600 first; the lift check (below) | the game data, the host(s), the lift for the lift check |
 | L2 | `functional` | 18-20 min at 5 games at once (12 for the base game alone) | L1, then `present_check.py` groups A-E (one game each, in parallel), `res_check.py` 800/1024/1280, its `ingame` switches (both games), `popups` (1024x768, 2560x1440; Clone Campaigns at 1920x1080) and `load` (both games at 2560x1440: below), `--res` from Options (1920x1080 for both games, with `--hud-sides black` too, 3440x1440, Clone Campaigns at 2560x1440: below), `--films` (logo and intro through FFmpeg, frames shown and dropped), `--record` with its sound (a film, a skirmish's clicks, the victory music; the sound stream as long as the video, loud where they play: [recording.md](recording.md)), a short skirmish per set of civilizations (all six, all eight of Clone Campaigns) with a save, then that save loaded from Single Player -> Saved Game, Enter in both text fields (`enter/*`: New Player accepted with Enter in a folder with no profile, then a skirmish won by the chat's Enter and `skywalker`), the CD music (a skirmish on a disc of 2-second tracks: tracks 2-49 on time, the notification, the game's repeat; [music.md](music.md)), the frame-rate check (below), and two multiplayer games through `mp_pair.py`: three players with chat and one dropped (base game), a save restored (Clone Campaigns) | as L1, ffmpeg |
 | L3 | `soak` | about 4 h at 5 games at once (20 game-hours) | L2, then `soak.py` for both games: base skirmish, monkey, campaign, defeat, allied, victory then load, chain (OOM-9 1-3), fight (a victory by combat), every campaign's missions past the first (`missions`: OOM-9 6-7, Boss Nass, Chewbacca, Darth Vader, Princess Leia, Basic Training), the in-game Load, the monkey at 1024x768 and 1280x1024; Clone Campaigns skirmish (two civilization sets), monkey, both Episode II campaigns from mission 1 and past it, the in-game Load. Multiplayer (`mp_pair.py`): four players for 20 minutes with chat, a quit, the host dropped (host migration), a save restored, in both games. `--soak-scale 0.2` for a shorter trial. | as L2 |
@@ -71,6 +72,27 @@ One run at a time owns the `testing-*` folders (`GAMES/testing.lock`, its
 PID): a second run at once is refused unless it passes `--prefix NAME` (its
 own `NAME-*` folders). Two games in one folder share its saves, profile and
 registry hive; two runs that did made every edge case of `present_check` fail.
+
+**Parallel runs and port isolation (`--port-base`, `SWGB_PORT_BASE`, `gate_run.py --lock quiet`).**
+`tools/test.py` is split into focused modules under `tools/checks/` (`common.py`,
+`unit.py`, `smoke.py`, `functional.py`, `soak.py`, `report.py`), keeping CLI
+flags, exit codes, and `summary.json` schema unchanged. When two multiplayer runs
+execute simultaneously on the same machine, they must not share UDP/TCP
+discovery ports (each game claims a 4-port span from its base port, and
+`test.py` runs up to 8 multiplayer checks spanning offsets `+0..+28`):
+
+- `tools/test.py --port-base N` (or `SWGB_PORT_BASE=N`, default `2340`): shifts
+  all `mp/*` and `soak/mp-*` checks to `N+0, N+4, ..., N+28` (`1..65504`).
+- `tools/mp_pair.py --port-base N` (alias `--port N`) or `SWGB_PORT_BASE=N`
+  (default `2300`): sets that session's base port and forwards `--mp-port N` to
+  each host.
+- `dplay.c`: `--mp-port N` overrides `SWGB_PORT_BASE=N`, which overrides the
+  `2300` default (`1..65532`).
+- `gate_run.py --lock quiet`: `A:\Games\star\shared\gate_run.py` creates a named
+  mutex `Local\swgb-star-<lock>` for any `--lock` string without editing
+  `gate_run.py`. Serialize official shared gates on `--lock test-gate`, and pass
+  `--lock quiet` (together with `--prefix <name> --port-base <N>`) for isolated
+  side-by-side runs that do not share game folders or ports with the active gate.
 
 **Flaky checks.** A game check (not a soak) that fails is run once more
 (`--retry N`, default 1, until a try passes). If it passes then, it is
@@ -178,10 +200,10 @@ mkdir -p work/games/clone-campaigns && cp work/games/ccprof/player.nf1 work/game
 
 What runs there:
 
-- **L0:** `keys`, `films`, `profile`, `inflate`, `coverage` and `cdaudio` build with clang (or `$CC`) `-m32`
-  against win32hle's headers (`-DSWGB_WIN32HLE`, covering shared `keyscript.c`, `movie_core.c` and `profile_core.c`), and `tests/unit/test_tools.py`.
-  `scaler`, `present`, `softdd`, `resolve`, `pacing` and `recaudio` test the Windows host's own
-  presenter, software DirectDraw, cache, pacer and audio recorder and SKIP: the native host's counterparts are
+- **L0:** `keys`, `films`, `profile`, `inflate`, `coverage`, `cdaudio`, `faststart`, `faststart_cc` and `dplay_wire` build via CMake (`tests/CMakeLists.txt`, `SWGB_BUILD_HOSTS=OFF`) with clang (or `$CC`) `-m32`
+  against win32hle's headers (`-DSWGB_WIN32HLE`, covering shared `keyscript.c`, `movie_core.c`, `profile_core.c`, `faststart.c` and `dplay_wire.c`), alongside `tests/unit/test_tools.py`.
+  `scaler`, `present`, `softdd`, `resolve`, `pacing`, `pacing_cc`, `smooth`, `smooth_cc`, `reg_isolate` and `recaudio` test the Windows host's own
+  presenter, software DirectDraw, cache, pacer, smooth motion, HKCU isolation and audio recorder and SKIP: the native host's counterparts are
   win32hle's (`screen.c`, `ddraw.c`, its `RECOMP_RESOLVE_CACHE`) or `src/linux`'s
   `framerate.c` and `movie.c`.
 - **L1-L3:** every check, through `conformance.py`, `res_check.py`,
@@ -192,8 +214,8 @@ What runs there:
 - **The presenter's checks** (`present/*`, L4 `real/present`) SKIP: they test
   the Windows presenter (GDI, Direct3D 11, the real screen).
 
-Expect `--level functional --cc --retry 1` to pass with 11 checks skipped
-(the six Windows-only units and the five `present/*` groups); it takes about
+Expect `--level functional --cc --retry 1` to pass with 15 checks skipped
+(the ten Windows-only units and the five `present/*` groups); it takes about
 15 minutes. Known to fail there (ROADMAP.md, "Known bugs"):
 
 - the soak level's `base-fight`: the Ewoks raze the enemy's base (its
@@ -222,9 +244,12 @@ Expect `--level functional --cc --retry 1` to pass with 11 checks skipped
 | `cdaudio` | `tests/unit/cdaudio_test.c` | `cdaudio.c`'s core over an injected output sink (`cdaudio_test_sink`): `tests/data/tone.ogg` decoded (length, rate, tones, level) and seeked; MCI_STATUS counts, lengths and positions in ms, MSF and TMSF; track 2->3 samples and notify; CD & wave-out mixer lines, cubic taper (1/8 at 50%, silence at 1%), sound slider leaving music untouched; stop, pause and a second play abort/supersede notify; errors and `--music off` ([music.md](music.md)) |
 | `reg_isolate` | `tests/unit/reg_isolate_test.c` | `reg_isolate.c` private HKCU hive isolation (`--multi`): seeds only missing keys/values from a source hive, preserves existing private hive settings across launches, and never modifies the source hive |
 | `softdd` | `tests/unit/softdd_test.c` | `softdd.c` without the game: 1:1, clipped, overlapping same-surface scroll (all directions) and color-key blits at 8/16 bpp; back-buffer, z-buffer, palette and clipper COM lifetimes in all release orders with zero GDI handle leaks; exit code 6 diagnostics on `CreateDIBSection` failure |
-| `tools` | `tests/unit/test_tools.py` | the Python side, as above, plus test-folder creation (`ensure_game` resetting `player.nf*` and hive `Screen Size` to `800x600`), `perf_ab.py`'s figures and round-by-round ratio, `mp_pair.py`'s per-player options and sync-record compare, and `machine_paths.py` |
+| `dplay_wire` | `tests/unit/dplay_wire_test.c` | `dplay_wire.c` (both hosts): `wbuf`/`rbuf` wire framing and overflow rejection, TCP stream fragmentation and 128 KiB / malformed-frame reassembly (`dpw_rx`), UDP discovery probes/replies, `[sync]` stability/formatting/comparison (`dpw_sync`), and `--mp-port` / `SWGB_PORT_BASE` resolution |
+| `tools` | `tests/unit/test_tools.py` | the Python side, as above, plus test-folder creation (`ensure_game` resetting `player.nf*` and hive `Screen Size` to `800x600`), `perf_ab.py`'s figures and round-by-round ratio, `mp_pair.py`'s per-player options, port resolution and sync-record compare, `checks.unit`'s JUnit/CMake helpers, and `machine_paths.py` |
 
-They run on GitHub Actions (`.github/workflows/unit.yml`, `windows-latest`):
+They run on GitHub Actions (`.github/workflows/unit.yml`): `unit` (`windows-latest`)
+and `linux-unit` (`ubuntu-latest`) both build `tests/CMakeLists.txt` with
+`-DSWGB_BUILD_HOSTS=OFF`, run `ctest`, and run `tools/test.py --level unit --build build-units`.
 pcrecomp is fetched at the commit `tools/pcrecomp_pin.sh` names (the one the
 Linux build uses), and nothing of the game is downloaded, built or uploaded.
 A step before them, `tools/machine_paths.py`, fails on a Windows drive path

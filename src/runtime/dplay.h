@@ -2,7 +2,7 @@
 #ifndef SWGB_DPLAY_H
 #define SWGB_DPLAY_H
 
-/* --dplay host|native, --mp-port N, --mp-join HOST[,HOST], --mp-log, --mp-name NAME:
+/* --dplay host|native, --mp-port N (or SWGB_PORT_BASE), --mp-join HOST[,HOST], --mp-log, --mp-cross:
  * the number of argv entries used (0: not ours). */
 int dplay_arg(int argc, char** argv, int i);
 /* Before native32_bind (win32hle: before the host's other shims): put our DirectPlay behind the

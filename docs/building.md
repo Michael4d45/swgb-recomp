@@ -241,6 +241,7 @@ here. Unset means off unless the row says otherwise.
 | `SWGB_SMOOTH_LOG` | both hosts, `smooth.c` | `FILE`: every object draw `--smooth` moved, for `tools/smooth_check.py` ([framerate.md](framerate.md#--smooth-drawn-between-steps)). |
 | `SWGB_ICALL_CONTINUE` | both hosts, `coverage.c` | Not `0`: an unresolved indirect call is reported once and the run carries on instead of stopping with exit 5 ([lifting.md](lifting.md)). |
 | `SWGB_MP_ANY_BUILD` | both hosts, `dplay.c` | `1` on the hosting side: a joiner with another build is let in. For tests only (`mp_pair.py --run b=EXE` sets it) ([multiplayer.md](multiplayer.md)). |
+| `SWGB_PORT_BASE` | both hosts (`dplay.c`), `tools/mp_pair.py`, `tools/test.py` (`tools/checks/common.py`) | Base UDP/TCP port for DirectPlay discovery and multiplayer tests when `--mp-port` / `--port-base` is not passed (default `2300` in hosts/`mp_pair.py`, `2340` in `test.py`; [testing.md](testing.md)). |
 | `SWGB_NO_RESOLVE_CACHE` | Windows host, `resolve.c` | Set: the indirect-call cache is off, every call goes through the dispatch table's search ([performance.md](performance.md)). |
 | `SWGB_PAINT_HEADLESS` | Windows host, `present.c` | Set: a headless run still scales and paints into its window, so the presenter's cost is in the figures (`perf_ab.py` sets it) ([performance.md](performance.md)). |
 | `SWGB_MSG_TRACE` | Linux host | Set: logs the focus, key and paint messages the game window gets. |

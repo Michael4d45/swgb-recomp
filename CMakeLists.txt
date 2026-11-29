@@ -27,6 +27,10 @@ endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(PCRECOMP "${CMAKE_SOURCE_DIR}/../pcrecomp" CACHE PATH "pcrecomp checkout")
+option(SWGB_BUILD_HOSTS "Build swgbrecomp / swgbrecomp_cc host executables" ON)
+option(SWGB_BUILD_TESTS "Build unit test targets" ON)
+
+if(SWGB_BUILD_HOSTS)
 # The lifted C is its own static library, swgb_gen (5.4M lines, 30+ minutes).
 # A checkout that only changes the host (a git worktree, a second agent)
 # points GEN_DIR at another checkout's src/recomp/gen and SWGB_GEN_LIB at the
@@ -73,6 +77,7 @@ add_executable(swgb
   src/runtime/keyscript.c
   src/runtime/reg_isolate.c
   src/runtime/dplay.c
+  src/runtime/dplay_wire.c
   src/runtime/cdaudio.c
   third_party/miniz/miniz.c
   ${PCRECOMP}/runtime/native32/native32.c
@@ -120,3 +125,9 @@ set_target_properties(swgb PROPERTIES OUTPUT_NAME swgbrecomp)
 
 # Clone Campaigns' host, swgbrecomp_cc.exe: only when its lift is there.
 include(cmake/clone_campaigns.cmake)
+endif()
+
+if(SWGB_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

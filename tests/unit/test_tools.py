@@ -128,6 +128,14 @@ class Screens(unittest.TestCase):
         with self.assertRaises(dataclasses.FrozenInstanceError):
             BASE.save_ext = '.ga1'
 
+    def test_load_list_rows(self):
+        self.assertEqual(BASE.load_list, (300, 121.0, 21, (178, 568)))
+        lx, l0, ls, ok = screens.layout('base', (2560, 1440)).load_list
+        self.assertEqual((lx, ls, ok), (1120, 21, (924, 1177)))
+        for row, bounds in enumerate(((402, 412), (423, 433), (444, 452), (465, 473), (486, 494))):
+            y = l0 + ls * row
+            self.assertTrue(bounds[0] <= y <= bounds[1], (row, y, bounds))
+
 
 def write(path, text):
     with open(path, 'w') as f:
@@ -989,14 +997,58 @@ class Runner(unittest.TestCase):
         a.level = 'unit'
         unit = runner.select(a)
         self.assertTrue(unit and all(c.level == 'unit' for c in unit))
+        self.assertIn('unit/dplay_wire', {c.name for c in unit})
+        self.assertIn('dplay_wire', runner.UNITS)
+        self.assertIn('dplay_wire', runner.POSIX_UNITS)
         a.level = 'functional'
         names = {c.name for c in runner.select(a)}
-        self.assertTrue({'unit/scaler', 'conformance/base', 'present/A'} <= names)
+        self.assertTrue({'unit/scaler', 'unit/dplay_wire', 'conformance/base', 'present/A'} <= names)
         self.assertFalse(any(n.startswith(('soak/', 'real/')) for n in names))
         a.level = 'real'
         self.assertEqual([c.name for c in runner.select(a)], ['real/present'])
         a.level, a.cc = 'smoke', False
         self.assertFalse(any(c.game == 'cc' for c in runner.select(a)))
+
+    def test_port_base_and_cmake_junit(self):
+        from checks import unit as unit_mod
+        self.assertEqual(runner.resolve_port_base(None, env={}), 2340)
+        self.assertEqual(runner.resolve_port_base(None, env={'SWGB_PORT_BASE': '2600'}), 2600)
+        self.assertEqual(runner.resolve_port_base(2800, env={'SWGB_PORT_BASE': '2600'}), 2800)
+        with self.assertRaises(ValueError):
+            runner.resolve_port_base(None, env={'SWGB_PORT_BASE': 'notanint'})
+        with self.assertRaises(ValueError):
+            runner.resolve_port_base(65530, env={})
+        # All multiplayer checks use disjoint 4-port spans starting from --port-base.
+        offsets = sorted(off for _, _, _, _, _, off, _ in runner.MP_CHECKS)
+        self.assertEqual(offsets, [0, 4, 8, 12, 16, 20, 24, 28])
+
+        with tempfile.TemporaryDirectory() as d:
+            xml_path = os.path.join(d, 'ctest.xml')
+            write(xml_path, '''<?xml version="1.0" encoding="UTF-8"?>
+<testsuite tests="3" failures="1" disabled="0" skipped="1">
+  <testcase name="unit/dplay_wire" time="0.02" status="run"><system-out>OK\n</system-out></testcase>
+  <testcase name="unit/keys" time="0.15" status="fail"><failure message="exit 1">bad</failure><system-out>FAIL line 1\n1 FAILED\n</system-out></testcase>
+  <testcase name="unit/other" time="0.00" status="notrun"><skipped/></testcase>
+</testsuite>''')
+            parsed = unit_mod.parse_junit(xml_path)
+            self.assertTrue(parsed['unit/dplay_wire']['passed'])
+            self.assertEqual(parsed['unit/dplay_wire']['output'], 'OK\n')
+            self.assertFalse(parsed['unit/keys']['passed'])
+            self.assertIn('FAIL line 1', parsed['unit/keys']['output'])
+            self.assertFalse(parsed['unit/other']['passed'])
+
+            bdir = os.path.join(d, 'b')
+            os.makedirs(os.path.join(bdir, 'tests'))
+            write(os.path.join(bdir, 'CMakeCache.txt'),
+                  'CMAKE_HOME_DIRECTORY:INTERNAL=%s\nPCRECOMP:PATH=%s\n' % (ROOT.replace('\\', '/'), os.path.join(d, 'pc')))
+            write(os.path.join(bdir, 'CTestTestfile.cmake'), '# test\n')
+            write(os.path.join(bdir, 'tests', 'CTestTestfile.cmake'), '# sub\n')
+            self.assertTrue(unit_mod.is_cmake_unit_build(bdir, ROOT, os.path.join(d, 'pc')))
+            self.assertFalse(unit_mod.is_cmake_unit_build(bdir, ROOT, os.path.join(d, 'other_pc')))
+            self.assertFalse(unit_mod.is_cmake_unit_build(bdir, d))
+            write(os.path.join(bdir, 'CMakeCache.txt'),
+                  'CMAKE_HOME_DIRECTORY:INTERNAL=%s\nPCRECOMP:UNINITIALIZED=pcrecomp\n' % ROOT.replace('\\', '/'))
+            self.assertTrue(unit_mod.is_cmake_unit_build(bdir, ROOT, os.path.join(ROOT, 'pcrecomp')))
 
     def test_skirmish_and_civ_steps_pick_800(self):
         for steps, _ in (runner.skirmish_steps('base', 'o'),
@@ -1197,6 +1249,17 @@ class MpPair(unittest.TestCase):
             self.assertTrue(self.mp.chat_shown(p, 2))
             self.assertFalse(self.mp.chat_shown(p, 3))
             self.assertFalse(self.mp.chat_shown(os.path.join(d, 'none.png'), 2))
+
+    def test_resolve_port(self):
+        self.assertEqual(self.mp.resolve_port(None, env={}), 2300)
+        self.assertEqual(self.mp.resolve_port(None, env={'SWGB_PORT_BASE': '2450'}), 2450)
+        self.assertEqual(self.mp.resolve_port(2500, env={'SWGB_PORT_BASE': '2450'}), 2500)
+        with self.assertRaises(ValueError):
+            self.mp.resolve_port(None, env={'SWGB_PORT_BASE': 'abc'})
+        with self.assertRaises(ValueError):
+            self.mp.resolve_port(65533, env={})
+        with self.assertRaises(ValueError):
+            self.mp.resolve_port(0, env={})
 
 
 ENV_READS = [

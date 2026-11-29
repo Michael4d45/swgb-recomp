@@ -215,7 +215,7 @@ def layout(game='base', size=800):
         options_ok=(OPTIONS_OK[0] + cx, OPTIONS_OK[1] + cy),
         options_radio={k: (x + cx, y + cy) for k, (x, y) in OPTIONS_RADIO.items()},
         save_name=full(SAVE_NAME), save_ok=full(SAVE_OK), load_cancel=full(LOAD_CANCEL),
-        load_list=(ox + lx * fw // 800, oy + l0 * fh / 600, ls * fh / 600, full(SAVE_OK)))
+        load_list=(ox + lx * fw // 800, oy + (l0 - ls / 2) * fh / 600 + ls / 2, ls, full(SAVE_OK)))
 
 
 # ---- routes -----------------------------------------------------------------------------------

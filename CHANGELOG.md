@@ -6,6 +6,22 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `src/runtime/dplay_wire.c` / `dplay_wire.h` and `tests/unit/dplay_wire_test.c`
+  (`unit/dplay_wire` on Windows and Linux): extracted DirectPlay wire
+  framing, TCP fragmentation/reassembly (`dpw_rx`), UDP discovery probes and
+  replies, `[sync]` record stability/comparison helpers (`dpw_sync`), and
+  overflow-safe `rb_str` length checking from `dplay.c`.
+- Multiplayer port isolation (`--port-base` / `SWGB_PORT_BASE`): configurable
+  base ports across `tools/test.py` (`tools/checks/functional.py` & `soak.py`,
+  default `2340`), `tools/mp_pair.py` (`--port-base` / `--port`, default `2300`),
+  and `src/runtime/dplay.c` (`--mp-port` > `SWGB_PORT_BASE` > `2300`);
+  documented `--port-base`, `SWGB_PORT_BASE`, and `gate_run.py --lock quiet` in
+  `docs/testing.md`.
+- `tests/CMakeLists.txt` and `linux-unit` CI job (`.github/workflows/unit.yml`):
+  all Windows MSVC (19 C + `unit/tools`) and POSIX win32hle (9 C + `unit/tools`)
+  unit tests are built and registered via CMake (`SWGB_BUILD_HOSTS=OFF`,
+  `SWGB_BUILD_TESTS=ON`) and executed via `ctest`, with `tools/checks/unit.py`
+  delegating C unit builds and runs to CMake/`ctest`.
 - `--fast-start`: opt-in host flag (`src/runtime/faststart.c`) skipping the
   ~7 s single-player skirmish launch audio sting on Windows and Linux (base
   and Clone Campaigns).
@@ -102,6 +118,9 @@ versions follow [SemVer](https://semver.org/).
   back buffers, z-buffers, palettes and clippers with zero GDI handle leaks,
   and exit code 6 diagnostics.
 ### Changed
+- Split `tools/test.py` into focused modules under `tools/checks/` (`common.py`,
+  `unit.py`, `smoke.py`, `functional.py`, `soak.py`, `report.py`), preserving
+  CLI flags, exit codes, `summary.json` schema, and `tests/unit/test_tools.py`.
 - Presenter (`scaler.c`, `present.c`, `present_d3d.c`): convert and scale only
   changed rows inside the row-diff loop instead of the full `[y0, y1)` bounding
   box, and upload up to 16 coalesced dirty vertical bands (`SCALER_BAND_GAP` =
@@ -180,6 +199,10 @@ versions follow [SemVer](https://semver.org/).
   habits. The lift's size is 5.4M lines everywhere (it said 3.9M in places).
 
 ### Fixed
+- `tools/swgb/screens.py` (`Layout.load_list`): keep the `Saved Game` list row
+  step at 21 px instead of scaling it by `fh / 600` on `1280x1024` and
+  widescreen Save/Load screens, preventing `res_check.py load` and `soak.py`
+  from clicking below row 0 when earlier saves exist.
 - `softdd.c` COM lifetimes and resource-failure diagnostics: release attached
   back buffers and z-buffers via `s_Release` instead of freeing the back
   buffer unconditionally, release attached palettes and clippers in
