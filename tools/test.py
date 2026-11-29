@@ -462,6 +462,9 @@ UNITS = {
                 'the CD music: Ogg decode and seek, disc tracks/positions, play/notify/stop, CD & wave-out mixer lines, cubic taper, effects isolation'),
     'recaudio': (['tests/unit/recaudio_test.c', RT + 'recaudio.c'], ['/D_CRT_SECURE_NO_WARNINGS'], ['user32.lib', 'ole32.lib'], [],
                  '--record\'s sound and sound-slider proxy over a fake DirectSound on a simulated clock: one-shot, volume/pan, rewrite, stream tap, drift, effects gain, WAV length'),
+    'softdd': (['tests/unit/softdd_test.c', RT + 'softdd.c'], ['/D_CRT_SECURE_NO_WARNINGS'],
+               ['user32.lib', 'gdi32.lib', 'dxguid.lib', 'uuid.lib'], [],
+               'softdd: 1:1/clipped/scroll/colorkey blits, COM surface/z-buffer/palette/clipper lifetimes, exit 6 diagnostics'),
 }
 
 

@@ -788,11 +788,13 @@ class Runner(unittest.TestCase):
     def test_retry_hard_failure_stays_fail(self):
         """A wrong picture, a fault exit, an unresolved call or any other failure fails the run
         even when the retry passes; it is not retried again once a try passed."""
+        self.assertEqual(swgb_runner.EXIT[6], 'host resource failure')
         fault = lambda r: runner.expect_exit(r, 3)
+        resource = lambda r: runner.expect_exit(r, 6)
         icall = lambda r: runner.events(r, 'ICALL: unresolved 0x00401000\n')
         crash_line = lambda r: runner.events(r, '=== fault 0xC0000005 at 0x75B773FE, thread 1 ===\n')
         picture = lambda r: r.fail('k/menu: 9.0% of the picture differs from the baseline (at most 2.0%)')
-        for why in (fault, icall, crash_line, picture):
+        for why in (fault, resource, icall, crash_line, picture):
             r, n = self.retried(why, None, None)
             self.assertEqual((r.status, n), ('FAIL', 2))
             self.assertTrue(r.lines[0].startswith('FAIL: try 2 passed, but try 1 failed for more than time'), r.lines[0])
