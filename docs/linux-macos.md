@@ -343,12 +343,12 @@ build-macos/swgbrecomp --run --game game
 The command line is the Windows host's: `--headless`, `--record`,
 `--frames` (`1..INT_MAX`, exit 1 if invalid), `--shot`, `--keys` (inline or `@FILE`), `--keys-live`,
 `--watchdog`, `--files`, `--multi`, `--exe`, `--game`, `--args`, `--res`,
-`--hud-sides`, `--fps`, `--fps-log`, `--smooth` (built, not yet run here), `--films`, `--profile` (`--profile-window`,
+`--hud-sides`, `--fps`, `--fps-log`, `--smooth` (`Alt+F11` toggles live), `--films`, `--profile` (`--profile-window`,
 `--profile-hz`), `--mp-port`, `--mp-join`, `--mp-log`, `--music off|DIR`, plus `--cd DIR` (a
 folder, not a letter), `--fullscreen` and
 `--scale sharp|smooth|crt|nearest|integer` (F11 and F12 in the window; exit 1 if unknown). The
 presenter's own switches (`--scale N`, `--filter`, `--refresh`,
-`--present`, `--present-log`) and native32's (`--callbacks`,
+`--present`, `--vsync`, `--present-log`) and native32's (`--callbacks`,
 `--native-trace`) are Windows ones. `tools/profile_report.py` reads a Linux
 profile with `nm`.
 

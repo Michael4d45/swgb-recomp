@@ -445,7 +445,7 @@ UNITS = {
     'scaler': ([ 'tools/present_bench.c', RT + 'present.c', RT + 'scaler.c', RT + 'present_d3d.c'], ['/O2'], GDI, ['--quick'],
                'the scaler: bit-exact against the reference scaler, every size and filter, after a band and a whole frame change'),
     'present': (['tools/present_test.c', RT + 'present.c', RT + 'scaler.c', RT + 'present_d3d.c'], [], GDI, [],
-                'the letterbox layout, the mouse through it, and present pacing at 60-600 Hz'),
+                'the letterbox layout, the mouse through it, present pacing at 60-600 Hz, and D3D11 --vsync swap-interval selection'),
     'coverage': (['tools/coverage_test.c', RT + 'coverage.c'], FLAT, ['user32.lib'], [],
                  'the unresolved-call stop: exit 5 and the seed line; SWGB_ICALL_CONTINUE; eh32 sees it first'),
     'resolve': (['tests/unit/resolve_test.c', RT + 'resolve.c'], FLAT, ['user32.lib'], [],

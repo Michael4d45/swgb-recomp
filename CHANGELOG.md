@@ -6,6 +6,21 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Live `--smooth` toggle hotkey (`Alt+F11`) on Windows (`host.c`, `smooth.c`)
+  and native Linux (`src/linux/main.c`, `src/linux/shims.c`), printing
+  `[smooth] on` / `[smooth] off`, dropping stale history on re-enable, and
+  keeping `smooth_hooked` unhooked at zero CPU cost when disabled on Windows
+  (and documenting the `RECOMP_ICALL_SITE_CACHE` tail-call bypass on Linux);
+  expanded `tests/unit/smooth_test.c` for toggle state.
+- `--vsync` for the Direct3D 11 presenter (`src/runtime/present_d3d.c`,
+  `host.c`): passes sync interval `1` (`Present(1, 0)`) instead of `0`
+  (`Present(0, 0)`), with swap-interval unit tests in `tools/present_test.c`
+  (`unit/present`).
+- Scroll smoothing research spike documented in
+  [docs/framerate.md](docs/framerate.md) with verified base and Clone
+  Campaigns camera/scroll addresses, offsets, and why draw-time sub-step
+  interpolation is deferred due to the 0.5-tile (48 px) scroll quantization
+  and `RGE_View::draw`'s 8-pixel terrain scroll-blit cache.
 - `--fast-start`: opt-in host flag (`src/runtime/faststart.c`) skipping the
   ~7 s single-player skirmish launch audio sting on Windows and Linux (base
   and Clone Campaigns).

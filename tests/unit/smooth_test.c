@@ -254,6 +254,59 @@ int main(void) {
         CHECK(a == b && a == (int)lrintf(HW * (x + 80)), "paused: drawn at %d then %d, it is at %d", a, b, (int)lrintf(HW * (x + 80)));
     }
 
+    /* live Alt+F11 toggle: smooth_on and smooth_hooked flip cleanly, stale history is dropped
+     * on re-enable, and an already-cached hook_draw bypasses immediately while disabled */
+    {
+        uint32_t o = new_obj(16, 90, 90);
+        smooth_on = 0;
+        smooth_init();
+        CHECK(!smooth_on && !smooth_hooked, "toggle init off: smooth_on=%d smooth_hooked=%d", smooth_on, smooth_hooked);
+        CHECK(smooth_lookup(G_OBJ_DRAW_VA) == NULL && smooth_lookup(G_OBJ_DRAW2_VA) == NULL, "toggle off: hooked");
+
+        /* toggle on */
+        CHECK(smooth_toggle() == 1 && smooth_on == 1 && smooth_hooked == 1, "toggle on: state");
+        CHECK(smooth_lookup(G_OBJ_DRAW_VA) == hook_draw && smooth_lookup(G_OBJ_DRAW2_VA) == hook_draw2, "toggle on: not hooked");
+        walk(o, 3, 0.1f, 0.05f, 5, 50, 1e9f);
+
+        /* toggle off: unhooks and direct hook_draw calls pass through untouched */
+        CHECK(smooth_toggle() == 0 && smooth_on == 0 && smooth_hooked == 0, "toggle off: state");
+        CHECK(smooth_lookup(G_OBJ_DRAW_VA) == NULL && smooth_lookup(G_OBJ_DRAW2_VA) == NULL, "toggle off: still hooked");
+        g_now += 25;
+        float x_off = *(float*)(uintptr_t)(o + 0x48) + 0.5f, y_off = *(float*)(uintptr_t)(o + 0x4C);
+        place(o, x_off, y_off);
+        {
+            int sx = (int)lrintf(HW * (x_off + y_off)), sy = (int)lrintf(HH * (y_off - x_off));
+            g_esp = (uint32_t)(uintptr_t)(g_stack + 2048);
+            MEM32(g_esp) = 0; MEM32(g_esp + 4) = 0x1234; MEM32(g_esp + 8) = (uint32_t)sx;
+            MEM32(g_esp + 12) = (uint32_t)sy; MEM32(g_esp + 16) = 0x5678;
+            g_ecx = o; g_cur_func = G_OBJ_PASS;
+            g_drawn_x = g_drawn_y = -99999;
+            hook_draw();
+            CHECK(g_drawn_x == sx && g_drawn_y == sy, "disabled hook_draw bypass: got (%d,%d), want (%d,%d)", g_drawn_x, g_drawn_y, sx, sy);
+        }
+
+        /* advance several steps while off, then toggle back on: first draw has no stale jump */
+        walk(o, 4, 0.2f, 0.1f, 5, 50, 1e9f);
+        float x_now = *(float*)(uintptr_t)(o + 0x48), y_now = *(float*)(uintptr_t)(o + 0x4C);
+        CHECK(smooth_toggle() == 1 && smooth_on == 1 && smooth_hooked == 1, "toggle back on: state");
+        int d_first = frame_pass(o, NULL);
+        int want_first = (int)lrintf(HW * (x_now + y_now));
+        CHECK(d_first == want_first, "re-enabled first draw: got %d, want %d (stale history)", d_first, want_first);
+        walk_t w = walk(o, 12, 0.1f, 0.05f, 5, 50, 1e9f);
+        CHECK(w.max_jump <= 2 && !w.overshoot, "re-enabled walk: jump %d, overshoot %d", w.max_jump, w.overshoot);
+
+        /* while logging is active, toggling smooth off keeps smooth_hooked armed */
+        g_log = fopen("NUL", "w");
+        CHECK(g_log != NULL, "fopen NUL failed");
+        if (g_log) {
+            CHECK(smooth_toggle() == 0 && smooth_on == 0 && smooth_hooked == 1, "toggle off with log: smooth_hooked should stay 1");
+            CHECK(smooth_lookup(G_OBJ_DRAW_VA) == hook_draw, "toggle off with log: lookup should stay armed");
+            fclose(g_log);
+            g_log = NULL;
+            CHECK(smooth_toggle() == 1 && smooth_toggle() == 0 && smooth_hooked == 0, "toggle off without log: unhooked");
+        }
+    }
+
     printf(fails ? "%d FAILED\n" : "OK\n", fails);
     return fails != 0;
 }

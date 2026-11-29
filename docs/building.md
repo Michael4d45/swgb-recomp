@@ -87,7 +87,7 @@ build\swgbrecomp.exe --run --headless --watchdog 60 --files   stop after 60 s, l
 build\swgbrecomp.exe --run --fps 60                           60 frames a second in game (default: the refresh)
 build\swgbrecomp.exe --run --fps off                          the game's own rate: ~900 a second, a whole core
 build\swgbrecomp.exe --run --headless --fps-log               frames, game clock, steps a second
-build\swgbrecomp.exe --run --smooth                           units drawn between steps (framerate.md)
+build\swgbrecomp.exe --run --smooth                           units drawn between steps; Alt+F11 toggles live (framerate.md)
 build\swgbrecomp.exe --run --fast-start                       skip the single-player skirmish launch sting
 build\swgbrecomp.exe --run --headless --record out.mp4 --record-fps 120   record at 120 frames a second (1..1000, default 30)
 build\swgbrecomp.exe --run --headless --profile p.txt         where the game thread's time goes (performance.md)
@@ -111,6 +111,8 @@ rectangle (a click in a bar lands on the nearest edge of the picture).
 | `--scale N` | | The window starts at N times the game's mode (1..16; default: 85% of the screen height). Resize it freely after that. |
 | `--refresh HZ` | | Pace frames to HZ instead of the monitor's refresh rate. |
 | `--present gdi\|d3d11` | | How the picture reaches the window: GDI (default) or a Direct3D 11 flip-model swap chain that scales on the GPU (falls back to GDI if it cannot start); [performance.md](performance.md). |
+| `--vsync` | | With `--present d3d11`, wait for vblank in `IDXGISwapChain::Present(1, 0)` instead of `Present(0, 0)`. |
+| `--smooth` | `Alt+F11` toggles | Draw units interpolated between simulation steps ([framerate.md](framerate.md#--smooth-drawn-between-steps)); prints `[smooth] on` / `[smooth] off`. |
 | `--present-log` | | Once a second on stderr: presents, frames shown, the refresh rate and filter, and how many frames the timer showed (held back, window damage, a text field up). |
 
 The game presents far more often than a display refreshes (every

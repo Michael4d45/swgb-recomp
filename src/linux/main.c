@@ -523,8 +523,38 @@ static void cd_pick(const char* dir) {
 /* The host's own indirect-call targets: --res (widescreen.c), --smooth (smooth.c), --fast-start (faststart.c). */
 static recomp_func_t lookup_hooks(uint32_t va) {
     recomp_func_t f = widescreen_w ? widescreen_lookup(va) : NULL;
+#if defined(RECOMP_RESOLVE_CACHE) || defined(RECOMP_ICALL_SITE_CACHE)
     if (!f) f = smooth_lookup(va);
+#else
+    if (!f && smooth_hooked) f = smooth_lookup(va);
+#endif
     return f ? f : fast_start_lookup(va);
+}
+
+void swgb_sync_lookup_hook(void) {
+#if defined(RECOMP_RESOLVE_CACHE) || defined(RECOMP_ICALL_SITE_CACHE)
+    hle_lookup_manual_hook = lookup_hooks;
+#else
+    hle_lookup_manual_hook = (widescreen_w || smooth_hooked || fast_start_on) ? lookup_hooks : NULL;
+#endif
+}
+
+/* Alt+F11: toggle --smooth at run time (intercepted before win32hle's plain F11 fullscreen). */
+static int g_alt_f11_down;
+static int on_screen_key(int sdl_scancode, int down) {
+    if (sdl_scancode == SDL_SCANCODE_F11) {
+        if (down && (SDL_GetModState() & KMOD_ALT)) {
+            g_alt_f11_down = 1;
+            smooth_toggle();
+            swgb_sync_lookup_hook();
+            return 1;
+        }
+        if (!down && g_alt_f11_down) {
+            g_alt_f11_down = 0;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void usage(void) {
@@ -682,7 +712,8 @@ int main(int argc, char** argv) {
     if (widescreen_w) printf("  --res: the 1280 x 1024 screen size is %dx%d\n", widescreen_w, widescreen_h);
     smooth_init();                                        /* --smooth: objects drawn between steps (smooth.c) */
     fast_start_init();                                    /* --fast-start: launch audio sting skipped (faststart.c) */
-    if (widescreen_w || smooth_hooked || fast_start_on) hle_lookup_manual_hook = lookup_hooks;
+    swgb_sync_lookup_hook();
+    hle_screen_key_hook = on_screen_key;
     hle_on_exit = on_exit_close;
     if (getenv("SWGB_MSG_TRACE")) hle_proc_hook = msg_trace;
     g_prev_primary_hook = hle_dd_primary_hook;

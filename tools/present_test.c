@@ -4,13 +4,29 @@
  * A window of each shape is made (never shown) and, for every filter, a
  * client pixel is mapped to a game pixel through the same rectangle the
  * picture is drawn into. */
+#define WIN32_LEAN_AND_MEAN
+#define CINTERFACE
+#include <windows.h>
+#include <dxgi1_2.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "present.h"
+#include "present_d3d.h"
 
 static int g_fail;
 static long long g_fake_us;
 static long long fake_clock_us(void) { return g_fake_us; }
+static int g_sc_calls;
+static UINT g_sc_last_interval = 999, g_sc_last_flags = 999;
+static HRESULT g_sc_next_hr = S_OK;
+static HRESULT STDMETHODCALLTYPE fake_sc_present(IDXGISwapChain1* self, UINT interval, UINT flags) {
+    (void)self;
+    g_sc_calls++;
+    g_sc_last_interval = interval;
+    g_sc_last_flags = flags;
+    return g_sc_next_hr;
+}
 #define CHECK(c, ...) do { if (!(c)) { g_fail++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 int main(void) {
@@ -98,6 +114,36 @@ int main(void) {
             CHECK(shown / 2 >= rates[i][2] && shown / 2 <= rates[i][1] + 2, "%d presents/s%s at %d Hz: %d shown/s (want >= %d)",
                   rates[i][0], rates[i][3] ? " (jittered)" : "", rates[i][1], shown / 2, rates[i][2]);
         }
+    }
+    /* Direct3D 11 --vsync swap-interval selection (present_d3d.c) */
+    {
+        IDXGISwapChain1Vtbl vtbl;
+        IDXGISwapChain1 fake_sc;
+        memset(&vtbl, 0, sizeof vtbl);
+        vtbl.Present = fake_sc_present;
+        fake_sc.lpVtbl = &vtbl;
+
+        CHECK(present_d3d_vsync == 0 && present_d3d_sync_interval() == 0u, "default sync interval %u (want 0)", present_d3d_sync_interval());
+        g_sc_calls = 0; g_sc_next_hr = S_OK;
+        CHECK(present_d3d_present(&fake_sc) == S_OK, "present off failed");
+        CHECK(g_sc_calls == 1 && g_sc_last_interval == 0u && g_sc_last_flags == 0u,
+              "present off: calls=%d interval=%u flags=%u", g_sc_calls, g_sc_last_interval, g_sc_last_flags);
+
+        present_d3d_vsync = 1;
+        CHECK(present_d3d_sync_interval() == 1u, "--vsync sync interval %u (want 1)", present_d3d_sync_interval());
+        CHECK(present_d3d_present(&fake_sc) == S_OK, "present vsync failed");
+        CHECK(g_sc_calls == 2 && g_sc_last_interval == 1u && g_sc_last_flags == 0u,
+              "present vsync: calls=%d interval=%u flags=%u", g_sc_calls, g_sc_last_interval, g_sc_last_flags);
+
+        present_d3d_vsync = 3;   /* any nonzero normalizes to 1 */
+        CHECK(present_d3d_sync_interval() == 1u, "nonzero vsync interval %u (want 1)", present_d3d_sync_interval());
+
+        g_sc_next_hr = DXGI_ERROR_DEVICE_RESET;
+        CHECK(present_d3d_present(&fake_sc) == (long)DXGI_ERROR_DEVICE_RESET, "present error passthrough failed");
+        CHECK(present_d3d_present(NULL) == (long)E_INVALIDARG, "present NULL failed");
+
+        present_d3d_vsync = 0;
+        CHECK(present_d3d_sync_interval() == 0u, "vsync restored off: %u", present_d3d_sync_interval());
     }
     printf(g_fail ? "%d FAILED\n" : "OK\n", g_fail);
     return g_fail != 0;

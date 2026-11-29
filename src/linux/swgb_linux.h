@@ -27,6 +27,9 @@ int  swgb_movie_draw(uint32_t hwnd, uint8_t* px, int pitch, int bpp, int l, int 
 /* main.c: --files (every open the game makes, printed). */
 extern int swgb_log_files;
 
+/* main.c: keep hle_lookup_manual_hook in sync after toggling --smooth. */
+void swgb_sync_lookup_hook(void);
+
 /* main.c: changes to the primary so far (a present, as softdd counts them). */
 extern volatile long swgb_frames;
 

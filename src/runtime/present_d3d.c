@@ -39,6 +39,16 @@
 #include "present_d3d.h"
 
 int present_d3d_enabled;              /* --present d3d11 */
+int present_d3d_vsync;                /* --vsync: wait for vblank in Present() */
+
+unsigned int present_d3d_sync_interval(void) {
+    return present_d3d_vsync ? 1u : 0u;
+}
+
+long present_d3d_present(void* sc) {
+    if (!sc) return (long)E_INVALIDARG;
+    return (long)IDXGISwapChain1_Present((IDXGISwapChain1*)sc, present_d3d_sync_interval(), 0);
+}
 
 static int g_failed;                  /* gave up: GDI for the rest of the run */
 static HWND g_wnd;
@@ -162,7 +172,7 @@ static int init(HWND wnd, int cw, int ch) {
     if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb);
     if (FAILED(hr)) return fail("samplers", hr);
     g_wnd = wnd;
-    fprintf(stderr, "[present] Direct3D 11: flip-model swap chain %dx%d\n", cw, ch);
+    fprintf(stderr, "[present] Direct3D 11: flip-model swap chain %dx%d%s\n", cw, ch, present_d3d_vsync ? " (vsync)" : "");
     return 1;
 }
 
@@ -234,9 +244,10 @@ int present_d3d_draw(HWND wnd, const uint32_t* pic, int w, int h, const scaler_b
     ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, filter == PRES_NEAREST || filter == PRES_INTEGER ? &g_point : &g_linear);
     ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 0, 1, &g_cb);
     ID3D11DeviceContext_Draw(g_ctx, 3, 0);
-    /* 0: no wait for the refresh. present.c already shows one frame a refresh,
-     * and in the flip model DWM shows the newest at each one. */
-    hr = IDXGISwapChain1_Present(g_sc, 0, 0);
+    /* 0 by default: no wait for the refresh (present.c already shows one frame
+     * a refresh, and in the flip model DWM shows the newest at each one).
+     * --vsync sets sync interval 1 to synchronize Present() to vblank. */
+    hr = (HRESULT)present_d3d_present(g_sc);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         static int lost;
         fprintf(stderr, "[present] Direct3D 11: device lost (0x%08lX)%s\n", (unsigned long)hr, lost ? "" : "; starting again");

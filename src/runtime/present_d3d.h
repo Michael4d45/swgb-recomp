@@ -7,6 +7,13 @@
 #include "scaler.h"
 
 extern int present_d3d_enabled;   /* --present d3d11 */
+extern int present_d3d_vsync;     /* --vsync: Present(1, 0) instead of (0, 0) */
+
+/* Sync interval passed to IDXGISwapChain1::Present (1 with --vsync, 0 otherwise). */
+unsigned int present_d3d_sync_interval(void);
+
+/* Present an IDXGISwapChain1* with the configured sync interval (also used by unit/present). */
+long present_d3d_present(void* sc);
 
 /* 1: Direct3D is (or may yet be) how this window is drawn. */
 int present_d3d_ready(HWND wnd);

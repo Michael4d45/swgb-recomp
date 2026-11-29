@@ -150,7 +150,7 @@ static void log_draw(uint32_t obj, int x, int y, int ox, int oy) {
 
 static int g_announced;
 static void draw(recomp_func_t fn) {
-    if (g_cur_func != G_OBJ_PASS) { fn(); return; }
+    if ((!smooth_on && !g_log) || g_cur_func != G_OBJ_PASS) { fn(); return; }
     uint32_t obj = g_ecx, at = g_esp;
     uint32_t x = ARG(1), y = ARG(2);
     int ox = 0, oy = 0;
@@ -178,12 +178,26 @@ void smooth_init(void) {
         g_log = fopen(log, "w");
         if (g_log) printf("[smooth] logging object draws to %s\n", log);
     }
-    smooth_hooked = smooth_on || g_log;
+    smooth_hooked = smooth_on || g_log != NULL;
     if (smooth_on) printf("  --smooth: units drawn between simulation steps\n");
 }
 
+int smooth_toggle(void) {
+    smooth_on = !smooth_on;
+    smooth_hooked = smooth_on || g_log != NULL;
+    if (smooth_on && !g_log) {
+        g_world = 0;                 /* drop stale positions recorded before it was turned off */
+        g_announced = 0;
+    }
+    printf("[smooth] %s\n", smooth_on ? "on" : "off");
+    fflush(stdout);
+    return smooth_on;
+}
+
 recomp_func_t smooth_lookup(uint32_t va) {
+#if !defined(RECOMP_RESOLVE_CACHE) && !defined(RECOMP_ICALL_SITE_CACHE)
     if (!smooth_on && !g_log) return NULL;
+#endif
     if (va == G_OBJ_DRAW_VA) return hook_draw;
     if (va == G_OBJ_DRAW2_VA) return hook_draw2;
     return NULL;
