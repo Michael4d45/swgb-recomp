@@ -605,6 +605,46 @@ class ResCheck(unittest.TestCase):
         self.assertFalse(res_check.check_layout(rep, first, None, 'no shot'))
         self.assertEqual(rep.fails, 2)
 
+    def test_tech_tree(self):
+        import numpy as np
+        rep = res_check.Report(quiet=True)
+        good = np.full((1024, 1280), 45, dtype=np.int16)
+        good[768:1000, 16:420] = 70                         # bottom-left legend box
+        scrolled = good.copy()
+        scrolled[128:976, 400:1200] = 90                    # tree body shifted
+        self.assertTrue(res_check.check_tech_tree(rep, good, scrolled, (1280, 1024), 'tech tree'))
+        # Broken widescreen layout: lower half dropped to black (as at 2560x1440 before the fix)
+        dropped = good.copy()
+        dropped[512:, :] = 0
+        self.assertFalse(res_check.check_tech_tree(rep, dropped, scrolled, (1280, 1024), 'dropped lower half'))
+        # Wrong resolution (still at 2560x1440 instead of native fit 1280x1024)
+        wide = np.full((1440, 2560), 45, dtype=np.int16)
+        self.assertFalse(res_check.check_tech_tree(rep, wide, wide, (1280, 1024), 'wrong size'))
+        # Did not scroll
+        self.assertFalse(res_check.check_tech_tree(rep, good, good, (1280, 1024), 'not scrolled'))
+        self.assertEqual(rep.fails, 4)
+
+    def test_hotkeys(self):
+        import numpy as np
+        rep = res_check.Report(quiet=True)
+        good = np.full((600, 800), 45, dtype=np.int16)
+        group = good.copy()
+        group[80:420, 320:740] = 85                         # command list changed
+        self.assertTrue(res_check.check_hotkeys(rep, good, group, (800, 600), (0, 0), 'Hotkeys --res'))
+        # Native 1024x768 (no --res): 800x600 panel centred at (112, 84)
+        nat = np.zeros((768, 1024), dtype=np.int16)
+        nat[84:684, 112:912] = 45
+        nat_g = nat.copy()
+        nat_g[84 + 80:84 + 420, 112 + 320:112 + 740] = 85
+        self.assertTrue(res_check.check_hotkeys(rep, nat, nat_g, (1024, 768), (112, 84), 'Hotkeys 1024'))
+        # Tiny 800x600 centred inside 2560x1440 (before the fix)
+        tiny = np.zeros((1440, 2560), dtype=np.int16)
+        tiny[420:1020, 880:1680] = 45
+        self.assertFalse(res_check.check_hotkeys(rep, tiny, tiny, (800, 600), (0, 0), 'tiny Hotkeys'))
+        # Unresponsive group switch
+        self.assertFalse(res_check.check_hotkeys(rep, good, good, (800, 600), (0, 0), 'unchanged group'))
+        self.assertEqual(rep.fails, 3)
+
 
 class Runner(unittest.TestCase):
     def test_fps_figures(self):

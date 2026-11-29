@@ -143,6 +143,15 @@ versions follow [SemVer](https://semver.org/).
   habits. The lift's size is 5.4M lines everywhere (it said 3.9M in places).
 
 ### Fixed
+- `--res`: the Technology Tree background and Tech Level markers stopped halfway
+  down at 2560 x 1440 (leaving lower unit rows over black), and the Hotkeys
+  menu opened as a small 800 x 600 box centred in the widescreen frame.
+  `widescreen.c` now switches DirectDraw temporarily to native `fit(W, H)` for
+  the Tech Tree and native 800 x 600 for Hotkeys so the presenter scales them
+  to fill the window with accurate mouse mapping, restoring `W x H` on close
+  (both games, Windows and Linux). `res_check.py popups` verifies Tech Tree
+  lower-half rendering/scrolling and Hotkeys sizing, group switching and return
+  to gameplay.
 - Linux host: the minimap was black and the terrain plain (the game's temp
   folder did not exist: each run now has its own as `T:`); the game stopped
   drawing after a chat line (win32hle's `DestroyWindow` now moves the focus

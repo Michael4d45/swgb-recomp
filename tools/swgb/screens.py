@@ -114,9 +114,9 @@ HUD_BUTTONS = ('menu', 'objectives', 'chat', 'diplomacy', 'techtree')
 # The game menu's buttons, from the screen's middle (x + 8); "quit and load?" / "quit?" Yes.
 GAME_MENU = {'quit': -122, 'save': -82, 'load': -49, 'restart': -16, 'options': 17, 'about': 50, 'cancel': 90}
 YES = (-95, 28)
-# The in-game Options dialog at 800x600, centred on a bigger screen: Speed Fast, OK and the
-# Screen Size radio buttons (the third: 1280x1024, or WxH with --res).
-OPTIONS_FAST, OPTIONS_OK = (135, 248), (305, 455)
+# The in-game Options dialog at 800x600, centred on a bigger screen: Speed Fast, Hotkeys,
+# OK and the Screen Size radio buttons (the third: 1280x1024, or WxH with --res).
+OPTIONS_FAST, OPTIONS_HOTKEYS, OPTIONS_OK = (135, 248), (590, 353), (305, 455)
 OPTIONS_RADIO = {800: (133, 318), 1024: (133, 353), 1280: (133, 388)}
 # The Save and Load screens in 800x600 units, scaled to the size they are shown at: the name
 # field, Save's OK, Load's Cancel, and the Load list (x, first row, step).
@@ -162,6 +162,7 @@ class Layout:
     game_menu: dict
     yes: tuple
     options_fast: tuple
+    options_hotkeys: tuple
     options_ok: tuple
     options_radio: dict
     save_name: tuple
@@ -209,7 +210,9 @@ def layout(game='base', size=800):
         command_center=t['command_center'] if (w, h) == t['screen'] else None,
         game_menu={k: (w // 2 + 8, h // 2 + v) for k, v in GAME_MENU.items()},
         yes=(w // 2 + YES[0], h // 2 + YES[1]),
-        options_fast=(OPTIONS_FAST[0] + cx, OPTIONS_FAST[1] + cy), options_ok=(OPTIONS_OK[0] + cx, OPTIONS_OK[1] + cy),
+        options_fast=(OPTIONS_FAST[0] + cx, OPTIONS_FAST[1] + cy),
+        options_hotkeys=(OPTIONS_HOTKEYS[0] + cx, OPTIONS_HOTKEYS[1] + cy),
+        options_ok=(OPTIONS_OK[0] + cx, OPTIONS_OK[1] + cy),
         options_radio={k: (x + cx, y + cy) for k, (x, y) in OPTIONS_RADIO.items()},
         save_name=full(SAVE_NAME), save_ok=full(SAVE_OK), load_cancel=full(LOAD_CANCEL),
         load_list=(ox + lx * fw // 800, oy + l0 * fh / 600, ls * fh / 600, full(SAVE_OK)))

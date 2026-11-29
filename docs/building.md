@@ -190,8 +190,11 @@ civilization's own colours, with no seam and no copied button.
 panel: the map's clickable area and the minimap are the same either way.
 Dialogs centre on the whole screen. Save Game and Load (the Saved Game
 screen), screens of their own, are the largest of the game's sizes that
-fits, centred, with black around them; the tech tree and the Scenario
-Editor use the whole screen. Tested at 1024x600,
+fits, centred, with black around them. The Technology Tree switches
+temporarily to the largest native size that fits (1280 x 1024 at 1920 x 1080
+and 2560 x 1440) and Hotkeys switches to its native 800 x 600 so the
+presenter scales them to fill the window with exact mouse mapping, restoring
+W x H when closed; the Scenario Editor uses the whole screen. Tested at 1024x600,
 1280x720, 1366x768, 1600x900, 1920x1080, 2560x1440 and 3440x1440:
 selection, the command buttons, the minimap, scrolling at the right edge,
 the menu and its dialogs, switching between every size and WxH from the

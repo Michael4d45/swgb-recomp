@@ -623,11 +623,16 @@ default), then each window, shot just before (`*_before`) and after: the
 HUD's buttons (Menu, Objectives, Chat, Diplomacy, Tech Tree; on the right, the
 base layout's places moved with the HUD at WxH), Save Game (the name
 `rescheck` typed, OK: the save must be in `SaveGame` and the game back at its
-size), Load (Yes, the Saved Game screen, Cancel) and About. A dialog passes
-when the box of what changed is centred on the screen (its middle within 4%
-across, 6% down); the tech tree when it spans the screen; Save and Load when
-they are the largest of the game's sizes that fits, centred, with black
-around (at the game's own sizes: the whole screen).
+size), Load (Yes, the Saved Game screen, Cancel), About, and Options ->
+Hotkeys (group switched, Back to Options, Escape). A dialog passes when the
+box of what changed is centred on the screen (its middle within 4% across, 6%
+down); Save and Load when they are the largest of the game's sizes that fits,
+centred, with black around (at the game's own sizes: the whole screen); the
+tech tree when it renders at `fit(w, h)` with its bottom-left legend and 4th
+Tech Level band intact, scrolls right, and restores `WxH` on close; Hotkeys
+when it switches to native 800x600 under `--res`, updates its list on group
+selection, returns to a centred Options dialog at `WxH`, and closes back to
+the game.
 
 Why the rules differ: the game centres a dialog on its parent, the WxH
 screen, so dialogs need nothing. Save Game and Load are screens of their own,
@@ -635,8 +640,12 @@ laid out in proportion to the screen from an 800x600 design over the
 1280x1024 background drawn at 0,0; left alone at 1920x1080 their buttons
 spread across the screen with the picture in a corner, so `widescreen.c`
 ("full screens shown in a game") gives them the largest of the game's sizes
-that fits. The tech tree keeps the whole screen: it lays itself out at any
-size, and made smaller it drew past its panel (a fault at 1920x1080).
+that fits. The Technology Tree's art and row scale only handle up to
+1280x1024 (at 2560x1440 its background and Tech Level markers stopped halfway
+down) and Hotkeys opens as a fixed 800x600 panel, so `widescreen.c` switches
+DirectDraw temporarily to native `fit(w, h)` for Tech Tree and native 800x600
+for Hotkeys so the presenter scales them to fill the window, restoring `WxH`
+when destroyed.
 `test.py`: `popups/base-1024`, `popups/base-2560x1440`, `popups/cc-1920x1080`.
 
 ## The picture (scaling, fullscreen, pacing)
