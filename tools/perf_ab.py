@@ -31,8 +31,8 @@ which draw as fast as they can, the cost of a frame). Per build and scenario: th
 runs and their range. --profile adds one
 `--profile` run of each build and scenario and tools/profile_report.py's module table.
 
---make-save M: a Standard Game against 7 computers (me and 3 allies against 4, Moderate, a Normal
-Savannah map, Fast), M minutes of an idle player, then saved as `late` (copied to --out); its
+--make-save M: a Standard Game against 7 computers (me and 4 allies against 3, Moderate, a Normal
+Savannah map, Fast, forced 800x600), M minutes of an idle player, then saved as `late` (copied to --out); its
 log's events are reported as soak.py would.
 """
 import argparse
@@ -68,20 +68,21 @@ def skirmish(kind, out, size=800):
     t = screens.pick(s, t, screens.DD_SIZE, 0)            # Tiny
     t = screens.pick(s, t, screens.DD_DIFFICULTY, 0)      # Easiest
     s.click(t + 2, screens.SETUP_START)
-    start = t + 72
+    start = s.on()
     end = start + GAME_MINUTES * 60
     s.at(start, 'shot=%s' % os.path.join(out, 'start.bmp'))
     for ts in range(int(start) + 10, int(end) - 5, 30):
         s.at(ts, 'h')
         s.at(ts + 15, 'move:%d:300' % (200 + (ts // 30 % 3) * 200))
+    s.stop(end + 1)
     return s, start + 20, end - 5
 
 
 def loaded(kind, out, size=800):
     s = runner.Script()
     lay = screens.layout(kind)
-    t = screens.saved_game(s, lay, screens.set_screen(s, 12, size), 0)   # row 0: the bench folder's one save
-    start = t + 72
+    screens.saved_game(s, lay, screens.set_screen(s, 12, size), 0)   # row 0: the bench folder's one save
+    start = s.on()
     s.at(start, 'shot=%s' % os.path.join(out, 'start.bmp'))
     end = start + GAME_MINUTES * 60
     t = start + 5
@@ -89,12 +90,14 @@ def loaded(kind, out, size=800):
         s.at(t, 'h')
         s.click(t + 1, lay.command_grid[0])
         t += 30
+    s.stop(end + 1)
     return s, start + 20, end - 5
 
 
 def menus(kind, out, size=None):
     s = runner.Script()
     s.at(65, 'shot=%s' % os.path.join(out, 'start.bmp'))
+    s.stop(72)
     return s, 20, 70
 
 
@@ -136,30 +139,44 @@ def figures(text, t0, t1):
     return f
 
 
+def first_mode4(text):
+    """Elapsed seconds when --fps-log first reports mode 4, or None."""
+    m = re.search(r'^\[fps\]\s+([\d.]+)s\s+mode\s+4\b', text, re.M)
+    return float(m.group(1)) if m else None
+
+
 def run_one(build, exe, kind, game, scenario, out, profile=False):
     os.makedirs(out, exist_ok=True)
     plan, extra, size = SCENARIOS[scenario]
     s, t0, t1 = plan(kind, out, size)
     keys = s.write(os.path.join(out, 'keys.txt'))
-    wd = int(t1 + 10)
+    wd = s.budget()
     cmd = runner.host_cmd(os.path.join(build, runner.host_name(kind)), exe, game, wd, keys,
                           '--fps-log', '--present-log', *extra)
+    relative = s.loads() > 0
     if profile:
-        cmd += ['--profile', os.path.join(out, 'profile.txt'), '--profile-window', '%d:%d' % (t0, t1)]
+        shift = int(s.pre_load() + 20) if relative else 0
+        cmd += ['--profile', os.path.join(out, 'profile.txt'),
+                '--profile-window', '%d:%d' % (t0 + shift, t1 + shift)]
     env = dict(os.environ, SWGB_PAINT_HEADLESS='1')
     log = os.path.join(out, 'run.log')
     p = runner.popen(cmd, cwd=out, env=env, stdout=open(log, 'w'), stderr=subprocess.STDOUT)
-    return p, log, (t0, t1), wd
+    return p, log, (t0, t1), wd, relative
 
 
-def finish(p, log, window, wd):
+def finish(p, log, window, wd, relative=False):
     try:
         rc = p.wait(timeout=wd + 120)
     except subprocess.TimeoutExpired:
         runner.kill_tree(p)                          # only the PID this tool started
         rc = 'killed'
     text = open(log, encoding='utf-8', errors='replace').read()
-    f = figures(text, *window) or {}
+    t0, t1 = window
+    if relative:
+        base = first_mode4(text)
+        if base is not None:
+            t0, t1 = base + t0, base + t1
+    f = figures(text, t0, t1) or {}
     modes = runner.modes(text)
     f.update(exit=rc, events=len(runner.events(text)), mode='%dx%d' % modes[-1] if modes else None)
     runner.to_png(os.path.dirname(log))
@@ -212,13 +229,13 @@ def report(table, builds):
     return '\n'.join(lines)
 
 
-def make_save(build, exe, kind, game, minutes, out):
-    """7 computers, 4 against 4, played idle for `minutes`, saved as `late`."""
-    os.makedirs(out, exist_ok=True)
+def make_save_script(kind, minutes, out):
+    """Script for `late`: 7 computers, 5 against 3 at 800x600, played idle for `minutes`."""
     s = runner.Script()
     lay = screens.layout(kind)
-    t, what = soak.setup_fixed(s, lay, 20, out, others=7, size=3, diff=2, teams=[1, 1, 1, 1, 2, 2, 2, 2], loc=13)
-    start = t + 70
+    _, what = soak.setup_fixed(s, lay, screens.set_screen(s, 12, 800), out,
+                               others=7, size=3, diff=2, teams=[1, 1, 1, 1, 1, 2, 2, 2], loc=13)
+    start = s.on()
     t = screens.fast_speed(s, lay, start)
     import random
     rnd = random.Random(7)
@@ -226,17 +243,32 @@ def make_save(build, exe, kind, game, minutes, out):
     soak.habits(s, lay, rnd, t + 2, end - 25)
     soak.shots(s, start, end, out)
     screens.save_game(s, lay, end - 20, 'late')
+    s.stop(end + 1)
+    return s, what, start, end
+
+
+def make_save(build, exe, kind, game, minutes, out):
+    """7 computers, 5 against 3 at 800x600, played idle for `minutes`, saved as `late`."""
+    os.makedirs(out, exist_ok=True)
+    save_dir = os.path.join(game, 'SaveGame')
+    if os.path.isdir(save_dir):
+        for n in os.listdir(save_dir):
+            if SAVE.match(n) and n.lower().startswith('late.'):
+                os.remove(os.path.join(save_dir, n))
+    s, what, start, end = make_save_script(kind, minutes, out)
     keys = s.write(os.path.join(out, 'keys.txt'))
+    wd = s.budget()
     log = os.path.join(out, 'run.log')
-    cmd = runner.host_cmd(os.path.join(build, runner.host_name(kind)), exe, game, end + 15, keys, '--fps-log', '--files')
+    cmd = runner.host_cmd(os.path.join(build, runner.host_name(kind)), exe, game, wd, keys, '--fps-log', '--files')
     p = runner.popen(cmd, cwd=out, stdout=open(log, 'w'), stderr=subprocess.STDOUT)
-    print('make-save: pid %d, %d s' % (p.pid, end + 15), flush=True)
-    f = finish(p, log, (start + 60, end - 30), int(end + 15))
-    saved = [n for n in os.listdir(os.path.join(game, 'SaveGame')) if SAVE.match(n) and n.lower().startswith('late.')]
+    print('make-save: pid %d, budget %d s' % (p.pid, wd), flush=True)
+    f = finish(p, log, (start + 60, end - 30), wd, relative=True)
+    saved = [n for n in os.listdir(save_dir) if SAVE.match(n) and n.lower().startswith('late.')] if os.path.isdir(save_dir) else []
     if saved:
-        shutil.copy2(os.path.join(game, 'SaveGame', saved[0]), os.path.join(out, saved[0]))
+        shutil.copy2(os.path.join(save_dir, saved[0]), os.path.join(out, saved[0]))
     f.update(what, save=os.path.join(out, saved[0]) if saved else None)
     print(json.dumps(f, indent=1))
+    assert f.get('mode') == '800x600', 'expected mode 800x600, got %r' % (f.get('mode'),)
     return 0 if f.get('save') and f['exit'] == 4 and not f['events'] else 1
 
 

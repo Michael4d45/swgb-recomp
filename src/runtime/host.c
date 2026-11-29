@@ -35,6 +35,7 @@
 #include "softdd_int.h"
 #include "widescreen.h"
 #include "smooth.h"
+#include "faststart.h"
 #include "framerate.h"
 #include "profile.h"
 #include "resolve.h"
@@ -476,8 +477,11 @@ static POINT vcur_set_client(HWND w, int cx, int cy) {
     return s;   /* the client pixel the cursor ended on (may be outside the window) */
 }
 
-/* One --keys step, now: a shot, a size, the cursor, a click or a key. */
+static void finish_watchdog(const char* why);
+
+/* One --keys step, now: stop, a shot, a size, the cursor, a click or a key. */
 static void key_run(step_t* st) {
+    if (st->stop) { finish_watchdog("stop"); return; }
     if (st->shot[0]) { if (st->wshot) present_wshot_request(st->shot); else softdd_shot(st->shot); return; }
     HWND w = g_game_wnd;
     if (st->size) {
@@ -833,6 +837,7 @@ static int set_process_mute(int mute) {
 recomp_func_t recomp_lookup_manual(uint32_t va) {
     recomp_func_t f = widescreen_lookup(va);
     if (!f && smooth_hooked) f = smooth_lookup(va);
+    if (!f) f = fast_start_lookup(va);
     return f ? f : resolve_cached(va);
 }
 
@@ -886,11 +891,14 @@ static LONG CALLBACK crash(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-static DWORD WINAPI watchdog(LPVOID unused) {
-    (void)unused;
-    Sleep(g_watchdog_s * 1000);
-    fprintf(stderr, "\n[watchdog] %lu s: in sub_%08X, last native call %s, %u indirect calls, %ld frames\n",
-            g_watchdog_s, g_cur_func, g_cur_import, g_icall_count, softdd_frames);
+static void finish_watchdog(const char* why) {
+    if (why) {
+        fprintf(stderr, "\n[watchdog] %s at %.2f s: in sub_%08X, last native call %s, %u indirect calls, %ld frames\n",
+                why, keys_elapsed_ms() / 1000.0, g_cur_func, g_cur_import, g_icall_count, softdd_frames);
+    } else {
+        fprintf(stderr, "\n[watchdog] %lu s: in sub_%08X, last native call %s, %u indirect calls, %ld frames\n",
+                g_watchdog_s, g_cur_func, g_cur_import, g_icall_count, softdd_frames);
+    }
     coverage_dump_icalls(8);
     dplay_finish();
     recomp_trace_flush();
@@ -899,6 +907,12 @@ static DWORD WINAPI watchdog(LPVOID unused) {
     fflush(stdout);
     fflush(stderr);
     TerminateProcess(GetCurrentProcess(), 4);
+}
+
+static DWORD WINAPI watchdog(LPVOID unused) {
+    (void)unused;
+    Sleep(g_watchdog_s * 1000);
+    finish_watchdog(NULL);
     return 0;
 }
 
@@ -972,13 +986,14 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--res") && i + 1 < argc) { if (!widescreen_parse(argv[++i])) return 1; }
         else if (!strcmp(argv[i], "--hud-sides") && i + 1 < argc) { if (!widescreen_sides_parse(argv[++i])) return 1; }
         else if (!strcmp(argv[i], "--smooth")) smooth_on = 1;
+        else if (!strcmp(argv[i], "--fast-start")) fast_start_on = 1;
         else {
             int help = !strcmp(argv[i], "--help") || !strcmp(argv[i], "-h");
             if (!help) fprintf(stderr, "%s: not an option, or its value is missing\n", argv[i]);
             printf("usage: swgbrecomp [--run] [--headless] [--record out.mp4] [--record-fps N] [--frames N] [--sound]\n"
                    "                  [--shot S file.bmp] [--keys SCRIPT] [--keys-live FILE] [--watchdog S] [--files] [--multi]\n"
                    "                  [--exe work\\" GUEST_EXE "] [--game game] [--cd E] [--films DIR]\n"
-                   "                  [--res WxH|desktop] [--hud-sides fill|black] [--fps N] [--fps-log] [--smooth]\n"
+                   "                  [--res WxH|desktop] [--hud-sides fill|black] [--fps N] [--fps-log] [--smooth] [--fast-start]\n"
                    "                  [--profile FILE] [--profile-window A:B] [--profile-hz N]\n"
                    "                  [--scale N] [--filter sharp|smooth|nearest|integer] [--fullscreen]\n"
                    "                  [--refresh HZ] [--present-log] [--present gdi|d3d11]\n"
@@ -1029,6 +1044,7 @@ int main(int argc, char** argv) {
     if (g_watchdog_s) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     framerate_start();
     smooth_init();
+    fast_start_init();
     profile_start();
     if (g_shots) CloseHandle(CreateThread(NULL, 0, shot_thread, NULL, 0, NULL));
     keys_start(g_steps, g_nsteps, g_live_file, key_run);

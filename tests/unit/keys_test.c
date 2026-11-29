@@ -127,6 +127,8 @@ int main(int argc, char** argv) {
     CHECK(STEP("6:wclick:PL+60:BB") && st.win && st.click == 1 && !strcmp(st.xs, "PL+60") && !strcmp(st.ys, "BB"), "wclick");
     CHECK(STEP("6:wmove:120:40") && !strcmp(st.xs, "120") && !strcmp(st.ys, "40"), "wmove in numbers");
     CHECK(STEP("7:setcursor") && st.setcursor, "setcursor");
+    CHECK(STEP("8:stop") && st.stop, "stop");
+    CHECK(keys_elapsed_ms() == 0, "elapsed before keys_start is 0");
 
     /* shots: the file made absolute (the run's working folder) */
     CHECK(STEP("4:shot=x.bmp") && !st.wshot && strlen(st.shot) > 6 && ABS(st.shot) && !strcmp(st.shot + strlen(st.shot) - 6, SEP "x.bmp"), "shot: %s", st.shot);

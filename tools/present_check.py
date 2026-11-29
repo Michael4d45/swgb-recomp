@@ -33,7 +33,7 @@ sys.path.insert(0, HERE)
 from swgb import runner, screens  # noqa: E402
 
 LAY = {size: screens.layout('base', size) for size in (800, 1024)}
-LOAD = 47           # seconds from Start Game to the map
+POST_LOAD = runner.LOAD_SETTLE + 4   # seconds from on:LoqMaps.dat to the map (wshot at t - 3 is past LOAD_SETTLE)
 SCROLLED = 0.10     # share of the frame that changes when the view scrolls (about half; a cursor sprite is under 0.3%)
 STILL = 0.03        # ... and that may change with nothing scrolling (animations, a tooltip, the cursor)
 PACE_HZ = 600       # --refresh for group A: a headless game presents ~700-1,000 times a second, so presents are 1.2-1.6x the refresh
@@ -65,6 +65,11 @@ class Script(runner.Script):
         super().at(t, what)
         self.t = max(self.t, t)
 
+    def on(self, name=runner.LOAD_TRIGGER):
+        res = super().on(name)
+        self.t = 0.0
+        return res
+
     def wmove(self, t, x, y, label=""):
         self.at(t, f"wmove:{x}:{y}")
         self.moves.append(label)
@@ -84,7 +89,8 @@ class Script(runner.Script):
         t = screens.pick(self, t, screens.DD_OTHERS, 0)         # a fresh folder's saved 7-Hardest
         t = screens.pick(self, t, screens.DD_DIFFICULTY, 0)     # setup can kill the idle player mid-run
         self.click(t + 1, screens.SETUP_START)
-        return t + 1 + LOAD
+        self.on()
+        return POST_LOAD
 
     def quit_to_menus(self, t, prefix):
         """At 1024x768: the HUD's Menu, Quit Current Game, Yes; the score screen; Main Menu.
@@ -136,11 +142,13 @@ class Script(runner.Script):
 
 
 def run(a, name, script, extra, results):
+    script.stop(script.t + 1)
     keys = script.write(name)
+    wd = script.budget()
     log = os.path.join(a.out, name + ".log")
-    cmd = runner.host_cmd(a.run, a.exe, a.game, script.t + 25, keys, "--present-log", *extra)
+    cmd = runner.host_cmd(a.run, a.exe, a.game, wd, keys, "--present-log", *extra)
     t0 = time.time()
-    print(f"[{name}] running ({script.t + 25:.0f} s at most): {' '.join(extra)}", flush=True)
+    print(f"[{name}] running ({wd:.0f} s at most): {' '.join(extra)}", flush=True)
     with open(log, "w") as f:
         subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT)
     print(f"[{name}] done in {time.time() - t0:.0f} s, log {log}", flush=True)

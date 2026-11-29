@@ -65,6 +65,7 @@ add_executable(swgb
   src/runtime/inflate.c
   src/runtime/widescreen.c
   src/runtime/smooth.c
+  src/runtime/faststart.c
   src/runtime/movie.c
   src/runtime/movie_core.c
   src/runtime/recaudio.c

@@ -288,7 +288,7 @@ def run_host(ctx, r, kind, steps, watchdog, tag='run', extra=(), env=None):
     os.makedirs(r.dir, exist_ok=True)
     keys = os.path.join(r.dir, tag + '_keys.txt')
     with open(keys, 'w', newline='\n') as f:
-        f.write('\n'.join('%g:%s' % s for s in sorted(steps, key=lambda s: s[0])) + '\n')
+        f.write(runner.format_steps(steps) + '\n')
     cmd = runner.host_cmd(ctx.host(kind), ctx.exe(kind), r.game, watchdog, keys, '--files', *extra)
     rc, text = run(ctx, r, cmd, watchdog + 90, tag + '.log', env=env)
     r.log('%s: exit %d (%s), %s' % (tag, rc, EXIT.get(rc, '?'), os.path.join(os.path.basename(r.dir), tag + '.log')))
@@ -320,6 +320,16 @@ def blank(png, frac=0.9):
     a = np.asarray(Image.open(png).convert('L'))
     vals, counts = np.unique(a, return_counts=True)
     return counts.max() / a.size >= frac
+
+
+def diff_frac(a, b, thresh=24):
+    """Share of pixels between images A and B differing by more than thresh grey levels."""
+    import numpy as np
+    from PIL import Image
+    with Image.open(a) as ia, Image.open(b) as ib:
+        pa = np.asarray(ia.convert('L'), dtype=np.int16)
+        pb = np.asarray(ib.convert('L'), dtype=np.int16)
+    return float((np.abs(pa - pb) > thresh).mean())
 
 
 def baseline(ctx, r, rel, record):
@@ -465,6 +475,10 @@ UNITS = {
     'softdd': (['tests/unit/softdd_test.c', RT + 'softdd.c'], ['/D_CRT_SECURE_NO_WARNINGS'],
                ['user32.lib', 'gdi32.lib', 'dxguid.lib', 'uuid.lib'], [],
                'softdd: 1:1/clipped/scroll/colorkey blits, COM surface/z-buffer/palette/clipper lifetimes, exit 6 diagnostics'),
+    'faststart': (['tests/unit/faststart_test.c', RT + 'faststart.c'], FLAT, [], [],
+                  '--fast-start hooks setup action and sets the launch-sting skip flag on Start Game clicks at base addresses'),
+    'faststart_cc': (['tests/unit/faststart_test.c', RT + 'faststart.c'], FLAT + ['/DSWGB_CC'], [], [],
+                     "--fast-start at Clone Campaigns' addresses"),
 }
 
 
@@ -480,6 +494,8 @@ UNITS_POSIX = {
     'inflate': (HLE + ['-w'], []),
     'coverage': (HLE, []),
     'cdaudio': (HLE, ['-lpthread', '-lm']),
+    'faststart': (HLE, []),
+    'faststart_cc': (HLE + ['-DSWGB_CC'], []),
 }
 
 
@@ -623,18 +639,21 @@ for _k in GAMES:
     CHECKS.append(Check('conformance/' + _k, 'smoke', conformance_fn(_k), _k, 0.4))
 
 
-def skirmish_steps(kind, out, t_menu=18):
-    """The main menu's shot, Single Player, Standard Game, Start Game, the map's shot, the
-    command center clicked and shot (docs/testing.md, "Into a skirmish")."""
+def skirmish_steps(kind, out, t_menu=18, stop=True):
+    """The main menu's shot, Single Player, Standard Game, Start Game, on:LoqMaps.dat, the
+    map's shot, the command center clicked and shot (docs/testing.md, "Into a skirmish")."""
     lay = LAYOUT[kind]
     s = Script()
     s.shot(t_menu, os.path.join(out, 'menu.bmp'))
-    start = screens.to_skirmish(s, lay, 21, 800)
-    s.shot(start - 8, os.path.join(out, 'setup.bmp'))       # 10 s after Standard Game
-    s.shot(start + 44, os.path.join(out, 'map.bmp'))
-    s.click(start + 47, lay.command_center)
-    s.shot(start + 50, os.path.join(out, 'selected.bmp'))
-    return s.steps, start + 54
+    t_start = screens.to_skirmish(s, lay, 21, 800)
+    s.shot(t_start - 8, os.path.join(out, 'setup.bmp'))       # 10 s after Standard Game
+    t = s.on()
+    s.shot(t, os.path.join(out, 'map.bmp'))
+    s.click(t + 3, lay.command_center)
+    s.shot(t + 6, os.path.join(out, 'selected.bmp'))
+    if stop:
+        s.stop(t + 7)
+    return s.steps, (s.budget() if stop else t + 10)
 
 
 def skirmish_fn(kind):
@@ -867,18 +886,20 @@ def widescreen_fn(kind, res='1920x1080', sides='fill'):
         mx, my, reach = lay.minimap
         ma, mb = (mx - 120, my), (mx + 120, my)
         s = Script()
-        start = screens.to_skirmish(s, lay, 13, 1280)
+        screens.to_skirmish(s, lay, 13, 1280)
         s.shot(18, os.path.join(out, 'options.bmp'))     # Options, the Screen Size buttons
-        s.shot(start + 57, os.path.join(out, 'map.bmp'))
-        s.shot(start + 59, os.path.join(out, 'map2.bmp'))
-        s.click(start + 61, ma)
-        s.shot(start + 63, os.path.join(out, 'mini_a.bmp'))
-        s.click(start + 65, mb)
-        s.shot(start + 67, os.path.join(out, 'mini_b.bmp'))
+        t = s.on()
+        s.shot(t, os.path.join(out, 'map.bmp'))
+        s.shot(t + 2, os.path.join(out, 'map2.bmp'))
+        s.click(t + 4, ma)
+        s.shot(t + 6, os.path.join(out, 'mini_a.bmp'))
+        s.click(t + 8, mb)
+        s.shot(t + 10, os.path.join(out, 'mini_b.bmp'))
+        s.stop(t + 11)
         dump = os.path.join(out, 'layout_dump.txt')
         env = dict(os.environ, SWGB_RES_DUMP=dump)
         extra = ['--res', res] + (['--hud-sides', sides] if sides != 'fill' else [])
-        rc, text = run_host(ctx, r, kind, s.steps, start + 71, extra=extra, env=env)
+        rc, text = run_host(ctx, r, kind, s.steps, s.budget(), extra=extra, env=env)
         expect_exit(r, rc)
         events(r, text)
         modes = ['%sx%s' % m for m in re.findall(r'SetDisplayMode\((\d+)(?:, |x)(\d+)', text)]
@@ -1032,19 +1053,29 @@ def enter_fn(kind):
             if f.lower().startswith('player.nf'):
                 shutil.move(os.path.join(r.game, f), os.path.join(aside, f))
         try:
-            s = [(20, 'move:%d:%d' % MAIN_SINGLE), (21, 'click:%d:%d' % MAIN_SINGLE),
-                 (25, 'shot=%s' % os.path.join(out, 'newplayer.bmp'))]
-            s += [(26 + 0.5 * k, ch) for k, ch in enumerate(NEWPLAYER_NAME)]
+            s = Script()
+            s.move(20, MAIN_SINGLE)
+            s.click(21, MAIN_SINGLE)
+            s.shot(25, os.path.join(out, 'newplayer.bmp'))
+            for k, ch in enumerate(NEWPLAYER_NAME):
+                s.at(26 + 0.5 * k, ch)
             t = 26 + 0.5 * len(NEWPLAYER_NAME) + 1
-            s += [(t, 'enter'), (t + 4, 'shot=%s' % os.path.join(out, 'single_player.bmp')),
-                  (t + 6, 'move:%d:%d' % lay.sp_standard), (t + 7, 'click:%d:%d' % lay.sp_standard),
-                  (t + 17, 'move:%d:%d' % SETUP_START), (t + 18, 'click:%d:%d' % SETUP_START)]
-            t += 65                                      # the map is up (skirmish_steps: 44 s after Start)
-            s += [(t, 'shot=%s' % os.path.join(out, 'map.bmp')), (t + 1, 'enter')]
-            s += [(t + 2 + 0.3 * k, ch) for k, ch in enumerate(WIN_CHEAT)]
+            s.at(t, 'enter')
+            s.shot(t + 4, os.path.join(out, 'single_player.bmp'))
+            s.move(t + 6, lay.sp_standard)
+            s.click(t + 7, lay.sp_standard)
+            s.move(t + 17, SETUP_START)
+            s.click(t + 18, SETUP_START)
+            t = s.on()
+            s.shot(t, os.path.join(out, 'map.bmp'))
+            s.at(t + 1, 'enter')
+            for k, ch in enumerate(WIN_CHEAT):
+                s.at(t + 2 + 0.3 * k, ch)
             t += 3 + 0.3 * len(WIN_CHEAT)
-            s += [(t, 'enter'), (t + 12, 'shot=%s' % os.path.join(out, 'won.bmp'))]
-            rc, text = run_host(ctx, r, kind, s, t + 15)
+            s.at(t, 'enter')
+            s.shot(t + 12, os.path.join(out, 'won.bmp'))
+            s.stop(t + 13)
+            rc, text = run_host(ctx, r, kind, s.steps, s.budget())
         finally:
             for f in os.listdir(r.game):
                 if f.lower().startswith('player.nf'):
@@ -1082,8 +1113,9 @@ def music_fn(kind):
         tone = os.path.join(ROOT, 'tests', 'data', 'tone.ogg')
         for t in range(2, 51):
             shutil.copyfile(tone, os.path.join(disc, 'Track%02d.ogg' % t))
-        steps, _ = skirmish_steps(kind, r.dir)
-        rc, text = run_host(ctx, r, kind, steps, 200, extra=('--music', disc))
+        steps, _ = skirmish_steps(kind, r.dir, stop=False)
+        steps.append((112, 'stop'))
+        rc, text = run_host(ctx, r, kind, steps, 220, extra=('--music', disc))
         expect_exit(r, rc)
         events(r, text)
         lines = [l.strip() for l in text.splitlines() if l.startswith('[cdaudio]')]
@@ -1189,18 +1221,21 @@ def record_fn(kind):
               '%g:move:%d:%d' % ((t + 2,) + MAIN_SINGLE), '%g:click:%d:%d' % ((t + 3,) + MAIN_SINGLE),
               '%g:move:%d:%d' % ((t + 17,) + lay.sp_standard), '%g:click:%d:%d' % ((t + 18,) + lay.sp_standard),
               '%g:move:%d:%d' % ((t + 37,) + SETUP_START), '%g:click:%d:%d' % ((t + 38,) + SETUP_START),
-              '%g:shot=%s' % (t + 82, os.path.join(out, 'map.bmp')),
-              '%g:move:400:170' % (t + 84), '%g:click:400:170' % (t + 85), '%g:h' % (t + 88),
-              '%g:click:400:170' % (t + 90), '%g:h' % (t + 92), '%g:enter' % (t + 94)]
+              'on:%s' % runner.LOAD_TRIGGER]
+        t = runner.LOAD_SETTLE
+        s += ['%g:shot=%s' % (t, os.path.join(out, 'map.bmp')),
+              '%g:move:400:170' % (t + 2), '%g:click:400:170' % (t + 3), '%g:h' % (t + 6),
+              '%g:click:400:170' % (t + 8), '%g:h' % (t + 10), '%g:enter' % (t + 12)]
         for k, ch in enumerate(WIN_CHEAT):
-            s.append('%g:%s' % (t + 95 + 0.3 * k, ch))
-        s += ['%g:enter' % (t + 98.7), '%g:shot=%s' % (t + 110, os.path.join(out, 'score.bmp'))]
+            s.append('%g:%s' % (t + 13 + 0.3 * k, ch))
+        s += ['%g:enter' % (t + 16.7), '%g:shot=%s' % (t + 28, os.path.join(out, 'score.bmp')),
+              '%g:stop' % (t + 29)]
         keys = os.path.join(out, 'run_keys.txt')
         with open(keys, 'w', newline='\n') as f:
             f.write('\n'.join(s) + '\n')
         mp4 = os.path.join(out, 'record.mp4')
         cmd = [ctx.host(kind), '--run', '--multi', '--headless', '--files', '--exe', ctx.exe(kind), '--game', r.game,
-               '--watchdog', '160', '--record', mp4, '--keys', '@' + keys] + (['--films', r.game] if films else [])
+               '--watchdog', '200', '--record', mp4, '--keys', '@' + keys] + (['--films', r.game] if films else [])
         rc, text = run(ctx, r, cmd, 300, 'run.log')
         expect_exit(r, rc)
         events(r, text)
@@ -1299,7 +1334,9 @@ def sliders_fn(kind):
         s += [(36, 'move:%d:%d' % MAIN_SINGLE), (37, 'click:%d:%d' % MAIN_SINGLE),
               (51, 'move:%d:%d' % lay.sp_standard), (52, 'click:%d:%d' % lay.sp_standard),
               (71, 'move:%d:%d' % SETUP_START), (72, 'click:%d:%d' % SETUP_START),
-              (140, 'shot=%s' % os.path.join(r.dir, 'map.bmp'))]
+              (0, 'on:' + runner.LOAD_TRIGGER),
+              (22, 'shot=%s' % os.path.join(r.dir, 'map.bmp')),
+              (23, 'stop')]
         mp4 = os.path.join(r.dir, 'record.mp4')
         saved_vols = None
         hive_sub = None
@@ -1317,7 +1354,7 @@ def sliders_fn(kind):
             except OSError:
                 saved_vols = {'Sound Volume': 0, 'Music Volume': 5000}
         try:
-            rc, text = run_host(ctx, r, kind, s, 145, extra=('--music', disc, '--record', mp4))
+            rc, text = run_host(ctx, r, kind, s, 215, extra=('--music', disc, '--record', mp4))
         finally:
             if WIN and saved_vols is not None and hive_sub:
                 try:
@@ -1350,7 +1387,10 @@ def sliders_fn(kind):
             return r.fail('the game never played the CD')
         # the log's clock starts at the first MCI_OPEN, a few seconds into the recording: the
         # window is well inside the play, which lasts 96 s
-        rl, rr, hz = stereo_windows(mp4, 125, 135)
+        st = mp4_streams(mp4)
+        v = st.get('video') or st.get('audio') or {}
+        vd = float(v.get('duration', 0))
+        rl, rr, hz = stereo_windows(mp4, max(0.0, vd - 15), max(1.0, vd - 5))
         want = 1448 / 32768                                          # the fixture's left rms
         r.metrics.update(music_rms=round(rl, 4), music_hz=round(hz))
         r.log('in the skirmish, the sound slider at its bottom: left rms %.4f (the track %.4f), %.0f Hz, right %.4f' % (rl, want, hz, rr))
@@ -1381,7 +1421,7 @@ def civ_skirmish(kind, my_civ, civs, out, minutes, save_name):
     t += 2
     s.at(t, 'shot=%s' % os.path.join(out, 'setup.bmp'))
     s.click(t + 1, SETUP_START)
-    start = t + 70
+    start = s.on()
     end = start + minutes * 60
     s.at(start, 'shot=%s' % os.path.join(out, 'start.bmp'))
     t = screens.fast_speed(s, lay, start + 2)
@@ -1395,20 +1435,23 @@ def civ_skirmish(kind, my_civ, civs, out, minutes, save_name):
         s.at(ts, 'h')
         s.click(ts + 1, lay.command_grid[0])
     s.at(end - 2, 'shot=%s' % os.path.join(out, 'end.bmp'))
-    return s.steps, end
+    s.stop(end + 1)
+    return s.steps, s.budget()
 
 
 def load_steps(kind, row, out, minutes):
     s = Script()
     t0 = screens.set_screen(s, 12, 800)
     s.at(t0 + 27, 'shot=%s' % os.path.join(out, 'load_list.bmp'))
-    start = screens.saved_game(s, LAYOUT[kind], t0, row) + 62
+    screens.saved_game(s, LAYOUT[kind], t0, row)
+    start = s.on()
     s.at(start, 'shot=%s' % os.path.join(out, 'loaded.bmp'))
     end = start + minutes * 60
     for ts in range(start + 5, int(end) - 5, 20):
         s.at(ts, 'h')
     s.at(end - 2, 'shot=%s' % os.path.join(out, 'load_end.bmp'))
-    return s.steps, end
+    s.stop(end + 1)
+    return s.steps, s.budget()
 
 
 def civs_fn(kind, my_civ, civs, load):
@@ -1487,13 +1530,14 @@ def perf_fn(kind):
         s = Script()
         t = fixed_setup(s, LAYOUT[kind])
         s.click(t + 2, SETUP_START)
-        start = t + 72
+        start = s.on()
         end = start + ctx.a.perf_minutes * 60
         s.at(start, 'shot=%s' % os.path.join(out, 'start.bmp'))
         for ts in range(int(start) + 10, int(end) - 5, 30):  # the view moves now and then: frames change
             s.at(ts, 'h')
             s.at(ts + 15, 'move:%d:300' % (200 + (ts // 30 % 3) * 200))
-        rc, text = run_host(ctx, r, kind, s.steps, end, extra=['--fps', '60', '--fps-log'])
+        s.stop(end + 1)
+        rc, text = run_host(ctx, r, kind, s.steps, s.budget(), extra=['--fps', '60', '--fps-log'])
         expect_exit(r, rc)
         events(r, text)
         r.image(png_of(os.path.join(out, 'start.bmp')), 'the fixed skirmish')
@@ -1536,7 +1580,7 @@ def smooth_fn(kind):
         s = Script()
         t = fixed_setup(s, lay)
         s.click(t + 2, SETUP_START)
-        start = t + 72
+        start = s.on()
         s.at(start, 'h')                                 # the command center, the view on it
         for k in range(3):
             s.click(start + 1 + k, lay.command_grid[0])  # a worker, three times
@@ -1555,10 +1599,10 @@ def smooth_fn(kind):
             s.at(t0 + 2.5, 'rclick:%d:%d' % (x, y))
             s.at(t0 + 3, 'move:400:300')
         s.at(start + 70, 'shot=%s' % os.path.join(out, 'end.bmp'))
-        end = start + 75
+        s.stop(start + 72)
         log = os.path.join(out, 'draw.log')
         env = dict(os.environ, SWGB_SMOOTH_LOG=log)
-        rc, text = run_host(ctx, r, kind, s.steps, end, extra=['--smooth', '--fps', '120'], env=env)
+        rc, text = run_host(ctx, r, kind, s.steps, s.budget(), extra=['--smooth', '--fps', '120'], env=env)
         expect_exit(r, rc)
         events(r, text)
         r.image(png_of(os.path.join(out, 'end.bmp')), "the walk's end")
@@ -1586,6 +1630,48 @@ def smooth_fn(kind):
 
 for _k in GAMES:
     CHECKS.append(Check('smooth/' + _k, 'functional', smooth_fn(_k), _k, 3.5))
+
+
+def faststart_fn(kind):
+    def fn(ctx, r):
+        norm_dir = os.path.join(r.dir, 'normal')
+        fast_dir = os.path.join(r.dir, 'fast')
+        os.makedirs(norm_dir, exist_ok=True)
+        os.makedirs(fast_dir, exist_ok=True)
+        steps_f, wd_f = skirmish_steps(kind, fast_dir)
+        t0 = time.time()
+        rc_f, text_f = run_host(ctx, r, kind, steps_f, wd_f, tag='fast', extra=('--fast-start',))
+        dt_f = time.time() - t0
+        steps_n, wd_n = skirmish_steps(kind, norm_dir)
+        t0 = time.time()
+        rc_n, text_n = run_host(ctx, r, kind, steps_n, wd_n, tag='normal')
+        dt_n = time.time() - t0
+        r.metrics.update(fast_s=round(dt_f, 2), normal_s=round(dt_n, 2), saved_s=round(dt_n - dt_f, 2))
+        r.log('--fast-start %.2f s vs normal %.2f s (saved %.2f s)' % (dt_f, dt_n, dt_n - dt_f))
+        for label, rc, text, out_d in (('fast', rc_f, text_f, fast_dir), ('normal', rc_n, text_n, norm_dir)):
+            if rc != 4 or runner.events(text):
+                return r.fail('%s: exit %s, events %d' % (label, rc, len(runner.events(text))))
+            if '[keys] %s opened' % runner.LOAD_TRIGGER not in text:
+                return r.fail('%s: %s did not open' % (label, runner.LOAD_TRIGGER))
+            menu_bmp = os.path.join(out_d, 'menu.bmp')
+            map_bmp = os.path.join(out_d, 'map.bmp')
+            sel_bmp = os.path.join(out_d, 'selected.bmp')
+            if not (os.path.exists(menu_bmp) and os.path.exists(map_bmp) and os.path.exists(sel_bmp)):
+                return r.fail('%s: missing menu/map/selected shot' % label)
+            if diff_frac(menu_bmp, map_bmp) <= 0.1:
+                return r.fail('%s: map.bmp did not differ from menu.bmp' % label)
+        if '[fast-start] launch audio sting skipped' not in text_f:
+            return r.fail('--fast-start did not trigger launch sting skip')
+        if '[fast-start]' in text_n:
+            return r.fail('normal run unexpectedly triggered fast-start')
+        if dt_n - dt_f < 3.0:
+            return r.fail('--fast-start saved only %.2f s (expected >= 3.0 s)' % (dt_n - dt_f))
+    fn.__doc__ = '--fast-start skips the launch audio sting in skirmish (%s)' % GAMES[kind]['title']
+    return fn
+
+
+for _k in GAMES:
+    CHECKS.append(Check('faststart/' + _k, 'functional', faststart_fn(_k), _k, 4))
 # ==== multiplayer: tools/mp_pair.py (docs/multiplayer.md) ========================================
 # name, level, game, mp_pair.py arguments, minutes of game, its own port (four from it: two checks
 # at once must not find each other's games), the check's budget in minutes. Each takes its game

@@ -216,7 +216,8 @@ Expect `--level functional --cc --retry 1` to pass with 11 checks skipped
 | `films` | `tests/unit/films_test.c` | `movie_core.c` (both hosts) and `movie.c` (Windows): AVI headers, `--films` names (`NAME.avi`, then `xNAME.avi`), the film palette, ordered dither (flat colours stay flat, the level holds on average), the A/V clock, drawing into an 8-bit DC (the film palette and a foreign one) |
 | `recaudio` | `tests/unit/recaudio_test.c` | `recaudio.c` over a fake DirectSound on a simulated clock (`recaudio_test_clock_ms`): one-shot, volume -10000 silent, pan, rewritten looping buffer, stream tap (time, resampling, pause), 3%-fast drift kept within 60 ms, sound-slider effects gain (with and without `--record`), WAV cut to the video's exact length |
 | `smooth`, `smooth_cc` | `tests/unit/smooth_test.c` | `smooth.c` (`--smooth`) itself with a fake clock and fake objects: a walk moves at most 2 px a frame and is never drawn ahead of the object, a stop ends where it stopped, teleports, new objects, a new game and a pause are drawn where they are, other callers are left alone, nothing is written; at the base and Clone Campaigns addresses |
-| `keys` | `tests/unit/keys_test.c` | `keyscript.c` and `hostargs.h`: every `--keys` step kind, fractions of a second, `@FILE` with CRLF, drags and modifiers, window places, `on:NAME` waits, `--keys-live`, `host_is_test_run`, `host_int_arg` validation, a bad step skipped (`--keys-live`) or the end of the run (`--keys`) |
+| `faststart`, `faststart_cc` | `tests/unit/faststart_test.c` | `faststart.c` (`--fast-start`) at base and Clone Campaigns addresses: disabled unless enabled at init, hooks only `TRIBE_Screen_MP_Setup::action`, sets the sting-skip field on Start Game button clicks and ignores unrelated senders/messages |
+| `keys` | `tests/unit/keys_test.c` | `keyscript.c` and `hostargs.h`: every `--keys` step kind (`stop` included), fractions of a second, `@FILE` with CRLF, drags and modifiers, window places, `on:NAME` waits, `keys_elapsed_ms`, `--keys-live`, `host_is_test_run`, `host_int_arg` validation, a bad step skipped (`--keys-live`) or the end of the run (`--keys`) |
 | `profile` | `tests/unit/profile_test.c` | `profile_core.c` (both hosts): return-address call detection, stack scanning, sample deduplication/counting, profile file output and `--profile*` arguments |
 | `cdaudio` | `tests/unit/cdaudio_test.c` | `cdaudio.c`'s core over an injected output sink (`cdaudio_test_sink`): `tests/data/tone.ogg` decoded (length, rate, tones, level) and seeked; MCI_STATUS counts, lengths and positions in ms, MSF and TMSF; track 2->3 samples and notify; CD & wave-out mixer lines, cubic taper (1/8 at 50%, silence at 1%), sound slider leaving music untouched; stop, pause and a second play abort/supersede notify; errors and `--music off` ([music.md](music.md)) |
 | `reg_isolate` | `tests/unit/reg_isolate_test.c` | `reg_isolate.c` private HKCU hive isolation (`--multi`): seeds only missing keys/values from a source hive, preserves existing private hive settings across launches, and never modifies the source hive |
@@ -298,6 +299,15 @@ stands there box-selected and sent back and forth. `tools/smooth_check.py`
 reads the log; it passes when the longest walk is 10 steps or more, 95% of
 its frames move 3 px or less, and fewer of them are still than in the
 game's own draw ([framerate.md](framerate.md#--smooth-drawn-between-steps)).
+
+### Fast start (L2): `faststart/base`, `faststart/cc`
+
+Runs two headless skirmishes per game (`--fast-start` first, then normal),
+using `on:LoqMaps.dat` load triggers and `stop` to measure end-to-end launch
+time; verifies `[fast-start] launch audio sting skipped` triggers only with
+`--fast-start`, the map renders cleanly in both, and `--fast-start` saves at
+least 3 s (skipping the ~7 s single-player launch audio sting). Other scripted
+skirmish and load checks likewise wait on `on:LoqMaps.dat` and exit on `stop`.
 
 ### The frame-rate check (L2)
 
