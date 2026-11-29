@@ -45,4 +45,6 @@ typedef struct {
 
 Surf* softdd_surf(void* iface);          /* any of a surface's interfaces -> the surface */
 DD*   softdd_dd(void);
+extern DWORD (*softdd_test_query_hz)(HWND hwnd);
+DWORD softdd_monitor_hz(HWND hwnd);
 

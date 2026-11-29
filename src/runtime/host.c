@@ -43,6 +43,7 @@
 #include "present.h"
 #include "coverage.h"
 #include "present_d3d.h"
+#include "hostprefs.h"
 #include "keyscript.h"
 #include "hostargs.h"
 #include "reg_isolate.h"
@@ -191,9 +192,13 @@ static void shim_OutputDebugStringA(void) {
     g_esp += 4 + 1 * 4;
 }
 
+static void update_window_size(HWND h);
+static void save_window_prefs(void);
+
 static void shim_ExitProcess(void) {
     UINT code = ARG(0);
     printf("[host] ExitProcess(%u) from sub_%08X\n", code, g_cur_func);
+    save_window_prefs();
     dplay_finish();
     profile_finish();
     softdd_finish();
@@ -330,6 +335,33 @@ static int click_child(UINT m, WPARAM w, int x, int y) {
  * default WM_ACTIVATE puts the focus on the window itself: a field that had
  * it stops taking keys. Keep it across a trip to another window. */
 static HWND g_focus_child;
+static int  g_win_pref_w, g_win_pref_h, g_win_pref_known;
+
+static void update_window_size(HWND h) {
+    RECT rc;
+    if (g_headless || g_test_run || !h || !IsWindow(h) || present_is_fullscreen()) return;
+    if (IsIconic(h) || IsZoomed(h)) return;
+    if (!GetClientRect(h, &rc)) return;
+    if (host_prefs_valid_size((int)rc.right, (int)rc.bottom)) {
+        g_win_pref_w = (int)rc.right;
+        g_win_pref_h = (int)rc.bottom;
+        g_win_pref_known = 1;
+    }
+}
+
+static void save_window_prefs(void) {
+    host_prefs p;
+    if (g_headless || g_test_run || !g_game_wnd) return;
+    update_window_size(g_game_wnd);
+    p.has_size = g_win_pref_known && host_prefs_valid_size(g_win_pref_w, g_win_pref_h);
+    p.win_w = g_win_pref_w;
+    p.win_h = g_win_pref_h;
+    p.has_filter = host_prefs_valid_filter(present_filter);
+    p.filter = present_filter;
+    p.has_fullscreen = 1;
+    p.fullscreen = present_is_fullscreen() ? 1 : 0;
+    host_prefs_save(g_headless || g_test_run, &p);
+}
 
 static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     /* resized or a new display mode: the picture is laid out and drawn again; a paint: shown again */
@@ -354,8 +386,18 @@ static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_WINDOWPOSCHANGING: present_fs_keep(h, m, w, l); return DefWindowProcA(h, m, w, l);   /* fullscreen survives the game's own moves */
     case WM_STYLECHANGING: present_fs_keep(h, m, w, l); return DefWindowProcA(h, m, w, l);
     case WM_WINDOWPOSCHANGED: case WM_GETMINMAXINFO:
-    case WM_NCCALCSIZE: case WM_STYLECHANGED: case WM_SIZE:
+    case WM_NCCALCSIZE: case WM_STYLECHANGED:
         return DefWindowProcA(h, m, w, l);
+    case WM_SIZE:
+        if (w == SIZE_RESTORED) update_window_size(h);
+        return DefWindowProcA(h, m, w, l);
+    case WM_EXITSIZEMOVE:
+        update_window_size(h);
+        save_window_prefs();
+        break;
+    case WM_CLOSE: case WM_DESTROY:
+        save_window_prefs();
+        break;
     case WM_SETCURSOR:   /* the game's cursor, also back from another window and over the bars */
         if (LOWORD(l) == HTCLIENT && g_cursor_known) { SetCursor(g_game_cursor); return TRUE; }
         break;
@@ -365,9 +407,9 @@ static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_SYSKEYDOWN:
         if (w == VK_RETURN || w == VK_F11 || w == VK_F12) {
             if (!(l & (1 << 30))) {
-                if (w == VK_RETURN) present_set_fullscreen(h, -1);
+                if (w == VK_RETURN) { present_set_fullscreen(h, -1); save_window_prefs(); }
                 else if (w == VK_F11) smooth_toggle();
-                else present_cycle_filter(h);
+                else { present_cycle_filter(h); save_window_prefs(); }
             }
             return 0;
         }
@@ -941,6 +983,7 @@ int main(int argc, char** argv) {
             if ((rc = native32_headless()) >= 0) return rc;
             g_hide = !GetEnvironmentVariableA("NATIVE32_HEADLESS", NULL, 0);
         }
+    host_pref_cli cli = { 0 };
     for (int i = 1; i < argc; i++) {
         int n = recomp_trace_arg(argc, argv, i);
         if (n) { i += n - 1; continue; }
@@ -959,11 +1002,20 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--record-fps") && i + 1 < argc) softdd_record_fps = (int)host_int_arg("--record-fps", argv[++i], 1, 1000);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) softdd_stop_after = (int)host_int_arg("--frames", argv[++i], 1, INT_MAX);
-        else if (!strcmp(argv[i], "--scale") && i + 1 < argc) softdd_scale = (int)host_int_arg("--scale", argv[++i], 1, 16);
+        else if (!strcmp(argv[i], "--scale") && i + 1 < argc) { softdd_scale = (int)host_int_arg("--scale", argv[++i], 1, 16); cli.has_scale = 1; }
+        else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
+            if (!host_prefs_parse_size(argv[++i], &cli.size_w, &cli.size_h)) {
+                fprintf(stderr, "--size: WxH (%dx%d..%dx%d)\n", HOST_PREF_MIN_W, HOST_PREF_MIN_H, HOST_PREF_MAX_DIM, HOST_PREF_MAX_DIM);
+                return 1;
+            }
+            cli.has_size = 1;
+        }
         else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
             if ((present_filter = present_filter_by_name(argv[++i])) < 0) { fprintf(stderr, "--filter: sharp, smooth, nearest or integer\n"); return 1; }
+            cli.has_filter = 1; cli.filter = present_filter;
         }
-        else if (!strcmp(argv[i], "--fullscreen")) present_fullscreen_start = 1;
+        else if (!strcmp(argv[i], "--fullscreen")) { present_fullscreen_start = 1; cli.has_fullscreen = 1; cli.fullscreen = 1; }
+        else if (!strcmp(argv[i], "--windowed")) { present_fullscreen_start = 0; cli.has_fullscreen = 1; cli.fullscreen = 0; }
         else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) present_refresh = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--present-log")) present_log = 1;
         else if (!strcmp(argv[i], "--present") && i + 1 < argc) present_d3d_enabled = !_strnicmp(argv[++i], "d3d", 3);
@@ -988,7 +1040,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--watchdog") && i + 1 < argc) g_watchdog_s = strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
         else if (!strcmp(argv[i], "--native-trace")) native32_trace_native = 1;
-        else if (!strcmp(argv[i], "--res") && i + 1 < argc) { if (!widescreen_parse(argv[++i])) return 1; }
+        else if (!strcmp(argv[i], "--res") && i + 1 < argc) { if (!widescreen_parse(argv[++i])) return 1; cli.has_res = 1; }
         else if (!strcmp(argv[i], "--hud-sides") && i + 1 < argc) { if (!widescreen_sides_parse(argv[++i])) return 1; }
         else if (!strcmp(argv[i], "--smooth")) smooth_on = 1;
         else if (!strcmp(argv[i], "--fast-start")) fast_start_on = 1;
@@ -1000,10 +1052,10 @@ int main(int argc, char** argv) {
                    "                  [--exe work\\" GUEST_EXE "] [--game game] [--cd E] [--films DIR]\n"
                    "                  [--res WxH|desktop] [--hud-sides fill|black] [--fps N] [--fps-log] [--smooth] [--fast-start]\n"
                    "                  [--profile FILE] [--profile-window A:B] [--profile-hz N]\n"
-                   "                  [--scale N] [--filter sharp|smooth|nearest|integer] [--fullscreen]\n"
+                   "                  [--scale N] [--size WxH] [--filter sharp|smooth|nearest|integer] [--fullscreen] [--windowed]\n"
                    "                  [--refresh HZ] [--present-log] [--present gdi|d3d11] [--vsync]\n"
                    "                  [--args \"<game switches>\"] [--callbacks] [--native-trace]\n"
-                   "                  [--dplay host|native] [--mp-port N] [--mp-join HOST[,HOST]] [--mp-log]\n"
+                   "                  [--dplay host|native] [--mp-port N] [--mp-join HOST[,HOST]] [--mp-log] [--mp-cross]\n"
                    "                  [--music off|native|DIR]\n");
             recomp_trace_help();
             return help ? 0 : 1;
@@ -1014,6 +1066,22 @@ int main(int argc, char** argv) {
     GetFullPathNameA(game, MAX_PATH, game_full, NULL);
     cd_pick(cd);
     if (g_multi && run) isolate_hkcu(game_full);
+    {
+        int no_prefs = g_headless || g_test_run || !run;
+        host_prefs loaded, eff;
+        host_prefs_load(no_prefs, &loaded);
+        eff = host_prefs_resolve(&loaded, &cli, no_prefs);
+        if (eff.has_filter) present_filter = eff.filter;
+        if (eff.has_fullscreen) present_fullscreen_start = eff.fullscreen;
+        if (eff.has_size) {
+            softdd_win_w = eff.win_w;
+            softdd_win_h = eff.win_h;
+            softdd_win_exact = 1;
+            g_win_pref_w = eff.win_w;
+            g_win_pref_h = eff.win_h;
+            g_win_pref_known = 1;
+        }
+    }
     _snprintf(g_guest_exe, sizeof g_guest_exe - 1, "%s\\" GUEST_EXE, game_full);
     _snprintf(g_guest_cmdline, sizeof g_guest_cmdline - 1, "\"%s\"%s", g_guest_exe, guest_args);
 
@@ -1058,6 +1126,7 @@ int main(int argc, char** argv) {
     printf("  entering 0x%08X\n\n", swgb_entry_va);
     native32_call_guest(swgb_entry_va, 0, NULL);
     printf("\nentry returned eax=%08X\n", g_eax);
+    save_window_prefs();
     profile_finish();
     softdd_finish();
     return (int)g_eax;

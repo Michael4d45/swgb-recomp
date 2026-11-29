@@ -10,9 +10,10 @@
 #define DPLAY_MAX_PORT_BASE (65535 - (DPLAY_PORT_SPAN - 1))
 #define DPLAY_MAX_FRAME     (16u << 20)
 
-#define DPLAY_PROBE_MAGIC   "SWGBDPE1"
-#define DPLAY_REPLY_MAGIC   "SWGBDPS1"
-#define DPLAY_PROBE_BYTES   24
+#define DPLAY_PROBE_MAGIC    "SWGBDPE1"
+#define DPLAY_REPLY_MAGIC    "SWGBDPS1"
+#define DPLAY_PROBE_BYTES    24
+#define DPLAY_FOUND_STALE_MS 2500u
 
 #define DPLAY_SYNC_SLOTS    54
 #define DPLAY_SYNC_WORDS    9
@@ -86,6 +87,9 @@ int  dpw_probe_matches(const void* probe_guid16, const void* host_guid16);
 int  dpw_reply_build(wbuf* w, uint32_t tcp_port, const void* sd, int sd_bytes, const uint16_t* name);
 int  dpw_reply_parse(const uint8_t* buf, int len, uint32_t* tcp_port_out,
                      void* sd_out, int sd_bytes, uint16_t* name_out, int name_cap);
+int  dpw_found_should_update_addr(uint32_t prev_port, uint32_t new_port,
+                                  uint32_t prev_seen_ms, uint32_t now_ms,
+                                  uint32_t stale_ms);
 
 void dpw_sync_reset(dpw_sync* st);
 int  dpw_sync_step(dpw_sync* st, int slot, const uint32_t cur[DPLAY_SYNC_WORDS]);

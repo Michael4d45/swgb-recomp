@@ -272,3 +272,11 @@ int dpw_sync_first_diff(const uint32_t a[DPLAY_SYNC_WORDS], const uint32_t b[DPL
 int dpw_sync_equal(const uint32_t a[DPLAY_SYNC_WORDS], const uint32_t b[DPLAY_SYNC_WORDS], int same_player) {
     return dpw_sync_first_diff(a, b, same_player) < 0;
 }
+
+int dpw_found_should_update_addr(uint32_t prev_port, uint32_t new_port,
+                                 uint32_t prev_seen_ms, uint32_t now_ms,
+                                 uint32_t stale_ms) {
+    if (prev_port != new_port) return 1;
+    if (stale_ms == 0) stale_ms = DPLAY_FOUND_STALE_MS;
+    return (uint32_t)(now_ms - prev_seen_ms) >= stale_ms;
+}

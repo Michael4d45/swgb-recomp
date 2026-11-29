@@ -152,11 +152,17 @@ Playing against the original needs (a) on both sides plus everything in
   client where the others listen (`T_PEERS`, after each join and leave). When
   a client's connection to the host closes, it destroys the old host's players
   (`DPSYS_DESTROYPLAYERORGROUP`), and the process with the lowest player id
-  left takes its own listener as the host's and gets `DPSYS_HOST`; the others
-  connect to it and name their players (`T_REJOIN`). A `Send` while the host is
-  going waits (`g_backlog`) and goes out once the connection it is for is back;
-  a client not back within 15 s is dropped. Only a client with nowhere to go
-  (no peer list, or the new host unreachable) gets `DPSYS_SESSIONLOST`.
+  left takes its own listener as the host's and gets `DPSYS_HOST`; if it takes
+  over while its TCP/UDP discovery socket is unbound, it binds `bind_disc_socket`
+  on its migrated game port (retrying up to `250 ms` if busy) and announces its
+  session to `EnumSessions` probes, while joiners refresh stale `S_FOUND`
+  discovery entries once `DPLAY_FOUND_STALE_MS` (2500 ms) passes without a
+  reply (`dpw_found_should_update_addr`). The other clients connect to it and name their
+  players (`T_REJOIN`), and `g_sd.dwCurrentPlayers` stays synchronized with
+  active joins/drops. A `Send` while the host is going waits (`g_backlog`)
+  and goes out once the connection it is for is back; a client not back
+  within 15 s is dropped. Only a client with nowhere to go (no peer list, or
+  the new host unreachable) gets `DPSYS_SESSIONLOST`.
 - **Drops.** A closed connection is a drop at once. A silent one is a drop
   after 30 s: there is a ping each second each way, and a pulled cable sends
   no FIN. The game itself then waits for the dropped player's turns and shows
@@ -164,22 +170,21 @@ Playing against the original needs (a) on both sides plus everything in
   Wait, Continue Game or Save and Exit; the game goes on when the others vote
   Continue Game. The dialog also opens when a player only lags (seen with four
   games on one busy machine).
-- **Chat.** The game's chat line is a message of its own (`'C'`, 2, ...,
-  the sender's player number at 12, `Y`/`N` for each of the eight players it
-  goes to at 14-21, the text from 29). The host logs each one the game takes in
-  (`[mp] chat from player N (DPID) to DPID (YYYNNNNN): "text"`), and the game
-  draws it at the left of the map in the sender's colour.
+- **Chat.** The game's chat line is a message of its own (`'C'`, `1` in setup
+  or `2` in game, the sender's player number at 12, `Y`/`N` for each of the
+  eight players it goes to at 14-21, the text from 29). The host logs each
+  one the game takes in (`[mp] setup chat from player ...` / `[mp] chat from
+  player N (DPID) to DPID (YYYNNNNN): "text"`), and in game the game draws it
+  at the left of the map in the sender's colour.
 - **Threads.** The game's threads call the methods (native32 has already let
   go of the machine, as for any native call). Our network thread reads the
   sockets and queues messages, and sets the event a player was created with.
   Guest code (the EnumSessions callback) runs only on the game's thread,
   inside EnumSessions, and never with our lock held.
 - **Not done:** groups, player and group data (the game uses none),
-  passwords, NAT (out of scope). A host migration while players are still
-  joining (in the setup screen) is untried; the new host does not answer
-  probes, so nobody new can find the game. Every method the game doesn't call is there with its real signature
-  (native32's bridge takes the stack purge from the callee). It returns
-  `DPERR_UNSUPPORTED` and says so in the log the first time.
+  passwords, NAT (out of scope). Every method the game doesn't call is there
+  with its real signature (native32's bridge takes the stack purge from the
+  callee). It returns `DPERR_UNSUPPORTED` and says so in the log the first time.
 
 ## Lockstep and out-of-sync
 
@@ -413,7 +418,8 @@ which is any free one; with a host on Windows that is not an issue.)
 
 ```
 py -3 tools\mp_pair.py [--players 2-4] [--minutes 20] [--activity idle|habits|busy] [--seed S] [--cc]
-                       [--chat] [--drop WHO@MIN] [--quit WHO@MIN] [--resign WHO@MIN]
+                       [--ai N] [--setup-chat] [--chat] [--victory]
+                       [--drop WHO@MIN] [--setup-drop WHO] [--quit WHO@MIN] [--resign WHO@MIN]
                        [--save MIN [--restore]] [--wsl WHO] [--run [WHO=]EXE ...] [--host-arg WHO=SWITCHES ...] [--game DIR] [--out DIR] [--port-base N]
 ```
 
@@ -434,13 +440,23 @@ moment a chat line arrives, and a Continue Game vote (three clicks, ten
 seconds apart) each time a player's Multiplayer Status dialog opens (its chat
 line is a window: `CreateWindowExA "" ... at 67,463 441x21`).
 
+- `--ai N`: configure `N` empty setup slots (`Computer`) before clicking
+  `I'm Ready!`.
+- `--setup-chat`: exchange and verify setup-screen chat lines (`setupchat<who>`)
+  before starting the game.
 - `--chat`: two lines from every player ("mpchatb1"...), each checked on
   every other: in the log (`[mp] chat from ...`) and in the shot (pixels of the
   sender's colour at the left of the map).
+- `--victory`: toggle Allow Cheats in setup and trigger `skywalker` on A so all
+  players reach the game-over / score screen in sync.
 - `--drop WHO@MIN`: that player's process is killed, by its PID. The others
   must see it leave within 45 s and keep logging sync records after it; if
   it was A, one of the others must take over as the host and the rest move to
   it.
+- `--setup-drop WHO`: kill `WHO` in the setup screen after `c` joins: with `a`,
+  `b` migrates to host (`DPSYS_HOST` + discovery socket) and `c` rejoins it
+  while dismissing any canceled-game dialog back to the lobby; with a guest
+  (`b`), `a` and `c` observe the departure and start cleanly.
 - `--quit` / `--resign WHO@MIN`: the game menu's Quit Current Game or Resign.
 - `--save MIN`: A saves; `--restore` then plays a second game, A restoring the
   newest save, which must start at the save's world time.
@@ -460,8 +476,10 @@ It passes when:
 Shots every five minutes and at the end, `summary.json` in `--out`.
 `tools/test.py` runs it: `mp/base-3p` (3 players, chat, c dropped at 1 min)
 and `mp/cc-restore` (save at 0:45, restore) at the functional level; four
-players for 20 minutes, a quit, a host drop and longer restores in both games
-at the soak level.
+players for 20 minutes, a quit, a host drop, AI slots + setup chat
+(`soak/mp-base-ai-chat`), game-over victory (`soak/mp-base-victory`),
+setup-screen host/guest drops (`soak/mp-base-setup-drop`,
+`soak/mp-base-setup-join-drop`), and longer restores in both games at the soak level.
 
 What has passed, as a reference for a regression (one machine, loopback;
 each run's own figures are in this file's git history):
@@ -473,13 +491,15 @@ each run's own figures are in this file's git history):
 | A this build, B the same source linked a minute earlier | refused as another build; B shows "Unable to join game." |
 | `--players 4 --minutes 3 --activity busy --chat` | every record equal in all four logs; every chat line received and drawn |
 | `--players 3 ... --drop c@1`, `--drop a@1` (both games), `--quit b@1`, `--resign c@1` | the others play on, in sync; with A dropped, b hosts (`DPSYS_HOST`) and c rejoins it within a second. Before the host migration, the clients got `DPSYS_SESSIONLOST` and sat in Multiplayer Status to the end |
+| `--players 2 --ai 2 --setup-chat --minutes 2`; `--victory`; `--players 3 --setup-drop a|b` | 2 AI slots (`Computer`) + setup chat (`setupchata`/`b`) passed (50 shared sync records, 0 differ); `--victory` reached game-over score screen in sync (14 shared records, 0 differ); `--setup-drop a` migrated host to `b` (`bind_disc_socket` bound UDP 2616) and rejoined `c` (cleanly dismissing any canceled dialog), `--setup-drop b` started and ran cleanly with 38 shared records |
 | `--players 2 ... --save 0.75 --restore` (both games) | the restored game starts at the save's world time, in sync |
-| `--players 3 --minutes 15 ... --wsl b --host-arg all=--mp-cross`; `--wsl a` | Windows and Linux in sync (285 and 80 records); the chat lines to the Linux side not drawn (above) |
+| `--players 3 --minutes 15 ... --wsl b --host-arg all=--mp-cross`; `--wsl a`; `--players 2 --wsl b --minutes 8` | Windows and Linux in sync (285, 80, and 114 records with 0 differ); the chat lines to the Linux side received (`[mp] chat`) though not drawn (above) |
+| Two real Windows machines over LAN (`Black` <-> `Megans-lappy`, `--mp-port 2500`, 3 min busy + chat) | 58/58 shared sync records (`differ: 0`), clean exit on both (`4`), bidirectional chat (`mpchata1`/`2` and `mpchatb1`/`2`) received |
 | `--wsl ab` | the game does not start (no play disc on Linux, above) |
 
 ## What's left
 
-**Two real machines.** Nothing here has crossed a wire yet.
+**Two real machines (longer stress & edge cases).** A 3-minute 2-machine Windows LAN run (`busy` + bidirectional chat) passed (`58/58` sync records with `0` diffs), using `--mp-join` and a firewall allow rule. Still open across separate machines:
 - The host machine needs a Windows Firewall Allow rule (TCP and UDP
   2300-2303) for its `swgbrecomp.exe`.
 - Finding the game relies on each interface's broadcast address. Where that
@@ -489,7 +509,7 @@ each run's own figures are in this file's git history):
   one it passes an empty address).
 - Both machines need the same build (the handshake checks), and
   `battlegrounds.exe` 1.1 (`--exe`).
-- What only two machines can show: different CPUs (does the CRT take another
+- What longer multi-machine tests can still exercise: different CPUs (does the CRT take another
   path?), real latency and loss, a pulled cable (the 30 s drop).
 
 **Clone Campaigns.** Same code: `swgbrecomp_cc.exe` links `dplay.c` too, and
@@ -504,9 +524,9 @@ Linux, needs both answered by the host: shims by ordinal, and a version answer
 for that one file. (The Linux host already answers both: win32hle's shims by
 ordinal, `src/linux/shims.c`.)
 
-**The game itself:** computer players in a multiplayer game, chat in the
-setup screen, a game played to its end (the score screen on every side), a
-host migration in the setup screen, restoring with a player missing.
+**The game itself:** restoring with a player missing (`--ai`, `--setup-chat`,
+`--victory`, and `--setup-drop` setup-screen host migration are now covered by
+`mp_pair.py` and `SOAK`).
 
 **Windows and Linux:** a long game across them, to see whether the CRT's and
 glibc's `sin`, `cos`, `tan`, `atan2` and `pow` ever differ where the

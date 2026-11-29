@@ -44,6 +44,9 @@
 
 int         softdd_headless;
 int         softdd_scale = 0;   /* --scale N; 0: fit the screen */
+int         softdd_win_w;
+int         softdd_win_h;
+int         softdd_win_exact;
 const char* softdd_record;               /* --record out.mp4, or NULL */
 int         softdd_stop_after;           /* --frames N: exit after N presents */
 volatile LONG softdd_frames;
@@ -573,10 +576,17 @@ static void fit_window(DD* d) {
     pw = d->w; ph = d->h;
     RECT wa;
     SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
-    /* --scale N: N times the mode; otherwise 85% of the screen height, at 4:3 */
-    int ch = softdd_scale > 0 ? d->h * softdd_scale : (wa.bottom - wa.top) * 85 / 100;
-    if (ch < d->h) ch = d->h;
-    RECT r = { 0, 0, ch * d->w / d->h, ch };
+    /* --size / remembered client size overrides --scale and default 85% fit */
+    int cw, ch;
+    if (softdd_win_exact && softdd_win_w >= 320 && softdd_win_h >= 240) {
+        cw = softdd_win_w;
+        ch = softdd_win_h;
+    } else {
+        ch = softdd_scale > 0 ? d->h * softdd_scale : (wa.bottom - wa.top) * 85 / 100;
+        if (ch < d->h) ch = d->h;
+        cw = ch * d->w / d->h;
+    }
+    RECT r = { 0, 0, cw, ch };
     DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
     SetWindowLongA(d->hwnd, GWL_STYLE, style);
     SetWindowLongA(d->hwnd, GWL_EXSTYLE, 0);
@@ -1165,7 +1175,43 @@ static HRESULT WINAPI d_GetGDISurface(IDirectDraw* This, LPDIRECTDRAWSURFACE* o)
     *o = (LPDIRECTDRAWSURFACE)SELF->primary;
     return DD_OK;
 }
-static HRESULT WINAPI d_GetMonitorFrequency(IDirectDraw* This, LPDWORD f) { (void)This; *f = 60; return DD_OK; }
+DWORD (*softdd_test_query_hz)(HWND hwnd);
+
+static DWORD query_os_hz(HWND hwnd) {
+    DEVMODEA dm;
+    memset(&dm, 0, sizeof dm);
+    dm.dmSize = sizeof dm;
+    if (hwnd) {
+        MONITORINFOEXA mi;
+        memset(&mi, 0, sizeof mi);
+        mi.cbSize = sizeof mi;
+        HMONITOR m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        if (m && GetMonitorInfoA(m, (MONITORINFO*)&mi) &&
+            EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+            dm.dmDisplayFrequency >= 24 && dm.dmDisplayFrequency <= 1000)
+            return dm.dmDisplayFrequency;
+    }
+    memset(&dm, 0, sizeof dm);
+    dm.dmSize = sizeof dm;
+    if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) &&
+        dm.dmDisplayFrequency >= 24 && dm.dmDisplayFrequency <= 1000)
+        return dm.dmDisplayFrequency;
+    return 60;
+}
+
+DWORD softdd_monitor_hz(HWND hwnd) {
+    if (softdd_headless) return 60;
+    DWORD hz = softdd_test_query_hz ? softdd_test_query_hz(hwnd) : query_os_hz(hwnd);
+    if (hz < 24 || hz > 1000) return 60;
+    return hz;
+}
+
+static HRESULT WINAPI d_GetMonitorFrequency(IDirectDraw* This, LPDWORD f) {
+    DD* d = (DD*)This;
+    if (!f) return DDERR_INVALIDPARAMS;
+    *f = softdd_monitor_hz(d ? d->hwnd : NULL);
+    return DD_OK;
+}
 static HRESULT WINAPI d_GetScanLine(IDirectDraw* This, LPDWORD l) { (void)This; *l = 0; return DD_OK; }
 /* A 60 Hz display, from the clock: in vertical blank for the first tenth of
  * each refresh. X-Wing waits for the blank to start, then to end. */

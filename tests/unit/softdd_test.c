@@ -794,6 +794,54 @@ static void test_resource_exit_code_6(void) {
     CHECK(strstr(out, "user=") != NULL, "missing user= in log:\n%s", out);
 }
 
+static DWORD g_fake_hz;
+static DWORD fake_query_hz(HWND hwnd) { (void)hwnd; return g_fake_hz; }
+
+static void test_monitor_frequency(void) {
+    printf("monitor_frequency...\n");
+    void* out = NULL;
+    IDirectDraw* dd = NULL;
+    IDirectDraw2* dd2 = NULL;
+    DWORD hz = 0, hz2 = 0;
+    CHECK(softdd_create(&out) == DD_OK && out != NULL, "softdd_create failed");
+    dd = (IDirectDraw*)out;
+    CHECK(IDirectDraw_QueryInterface(dd, &IID_IDirectDraw2, (void**)&dd2) == DD_OK && dd2 != NULL, "QI DD2 failed");
+
+    CHECK(IDirectDraw_GetMonitorFrequency(dd, NULL) == DDERR_INVALIDPARAMS, "NULL pointer did not return DDERR_INVALIDPARAMS");
+
+    /* Headless mode always reports 60 even when OS/hook reports something else. */
+    softdd_headless = 1;
+    softdd_test_query_hz = fake_query_hz;
+    g_fake_hz = 144;
+    CHECK(IDirectDraw_GetMonitorFrequency(dd, &hz) == DD_OK && hz == 60, "headless expected 60, got %lu", (unsigned long)hz);
+
+    /* Non-headless uses injected or OS query, falling back to 60 for out-of-range values. */
+    softdd_headless = 0;
+    CHECK(IDirectDraw_GetMonitorFrequency(dd, &hz) == DD_OK && hz == 144, "hook expected 144, got %lu", (unsigned long)hz);
+    CHECK(IDirectDraw2_GetMonitorFrequency(dd2, &hz2) == DD_OK && hz2 == 144, "DD2 expected 144, got %lu", (unsigned long)hz2);
+
+    g_fake_hz = 75;
+    CHECK(IDirectDraw_GetMonitorFrequency(dd, &hz) == DD_OK && hz == 75, "hook expected 75, got %lu", (unsigned long)hz);
+
+    const DWORD bad[] = { 0, 1, 10, 2000 };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        g_fake_hz = bad[i];
+        hz = 0;
+        CHECK(IDirectDraw_GetMonitorFrequency(dd, &hz) == DD_OK && hz == 60,
+              "bad hz %lu fallback expected 60, got %lu", (unsigned long)bad[i], (unsigned long)hz);
+    }
+
+    softdd_test_query_hz = NULL;
+    CHECK(IDirectDraw_GetMonitorFrequency(dd, &hz) == DD_OK, "OS query GetMonitorFrequency failed");
+    CHECK(hz >= 24 && hz <= 1000, "OS hz %lu out of range", (unsigned long)hz);
+    CHECK(IDirectDraw2_GetMonitorFrequency(dd2, &hz2) == DD_OK && hz2 == hz,
+          "DD2 OS hz %lu != DD1 %lu", (unsigned long)hz2, (unsigned long)hz);
+
+    softdd_headless = 1;
+    IDirectDraw2_Release(dd2);
+    IDirectDraw_Release(dd);
+}
+
 int main(int argc, char** argv) {
     softdd_headless = 1;
     if (argc > 1 && !strcmp(argv[1], "--fail-dib")) return run_child_dib_fail();
@@ -804,6 +852,7 @@ int main(int argc, char** argv) {
     test_lifetime_backbuffer();
     test_lifetime_zbuf();
     test_lifetime_palette_and_clipper();
+    test_monitor_frequency();
     test_resource_exit_code_6();
 
     printf(fails ? "%d FAILED\n" : "OK\n", fails);

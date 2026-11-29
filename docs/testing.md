@@ -79,10 +79,10 @@ registry hive; two runs that did made every edge case of `present_check` fail.
 flags, exit codes, and `summary.json` schema unchanged. When two multiplayer runs
 execute simultaneously on the same machine, they must not share UDP/TCP
 discovery ports (each game claims a 4-port span from its base port, and
-`test.py` runs up to 8 multiplayer checks spanning offsets `+0..+28`):
+`test.py` defines up to 12 multiplayer checks spanning offsets `+0..+44`):
 
 - `tools/test.py --port-base N` (or `SWGB_PORT_BASE=N`, default `2340`): shifts
-  all `mp/*` and `soak/mp-*` checks to `N+0, N+4, ..., N+28` (`1..65504`).
+  all `mp/*` and `soak/mp-*` checks to `N+0, N+4, ..., N+44` (`1..65488`).
 - `tools/mp_pair.py --port-base N` (alias `--port N`) or `SWGB_PORT_BASE=N`
   (default `2300`): sets that session's base port and forwards `--mp-port N` to
   each host.
@@ -242,10 +242,10 @@ Expect `--level functional --cc --retry 1` to pass with 15 checks skipped
 | `keys` | `tests/unit/keys_test.c` | `keyscript.c` and `hostargs.h`: every `--keys` step kind (`stop` included), fractions of a second, `@FILE` with CRLF, drags and modifiers, window places, `on:NAME` waits, `keys_elapsed_ms`, `--keys-live`, `host_is_test_run`, `host_int_arg` validation, a bad step skipped (`--keys-live`) or the end of the run (`--keys`) |
 | `profile` | `tests/unit/profile_test.c` | `profile_core.c` (both hosts): return-address call detection, stack scanning, sample deduplication/counting, profile file output and `--profile*` arguments |
 | `cdaudio` | `tests/unit/cdaudio_test.c` | `cdaudio.c`'s core over an injected output sink (`cdaudio_test_sink`): `tests/data/tone.ogg` decoded (length, rate, tones, level) and seeked; MCI_STATUS counts, lengths and positions in ms, MSF and TMSF; track 2->3 samples and notify; CD & wave-out mixer lines, cubic taper (1/8 at 50%, silence at 1%), sound slider leaving music untouched; stop, pause and a second play abort/supersede notify; errors and `--music off` ([music.md](music.md)) |
-| `reg_isolate` | `tests/unit/reg_isolate_test.c` | `reg_isolate.c` private HKCU hive isolation (`--multi`): seeds only missing keys/values from a source hive, preserves existing private hive settings across launches, and never modifies the source hive |
-| `softdd` | `tests/unit/softdd_test.c` | `softdd.c` without the game: 1:1, clipped, overlapping same-surface scroll (all directions) and color-key blits at 8/16 bpp; back-buffer, z-buffer, palette and clipper COM lifetimes in all release orders with zero GDI handle leaks; exit code 6 diagnostics on `CreateDIBSection` failure |
-| `dplay_wire` | `tests/unit/dplay_wire_test.c` | `dplay_wire.c` (both hosts): `wbuf`/`rbuf` wire framing and overflow rejection, TCP stream fragmentation and 128 KiB / malformed-frame reassembly (`dpw_rx`), UDP discovery probes/replies, `[sync]` stability/formatting/comparison (`dpw_sync`), and `--mp-port` / `SWGB_PORT_BASE` resolution |
-| `tools` | `tests/unit/test_tools.py` | the Python side, as above, plus test-folder creation (`ensure_game` resetting `player.nf*` and hive `Screen Size` to `800x600`), `perf_ab.py`'s figures and round-by-round ratio, `mp_pair.py`'s per-player options, port resolution and sync-record compare, `checks.unit`'s JUnit/CMake helpers, and `machine_paths.py` |
+| `reg_isolate` | `tests/unit/reg_isolate_test.c` | `reg_isolate.c` private HKCU hive isolation (`--multi`) and `hostprefs.h` (`HostPrefs` load/save, dimension/filter bounds, CLI override precedence, and headless no-op isolation): seeds only missing keys/values from a source hive, preserves existing private hive settings across launches, and never modifies the source hive |
+| `softdd` | `tests/unit/softdd_test.c` | `softdd.c` without the game: 1:1, clipped, overlapping same-surface scroll (all directions) and color-key blits at 8/16 bpp; back-buffer, z-buffer, palette and clipper COM lifetimes in all release orders with zero GDI handle leaks; exit code 6 diagnostics on `CreateDIBSection` failure; live `d_GetMonitorFrequency` refresh queries, clamping (`24..1000`), and headless/`NULL` parameter handling |
+| `dplay_wire` | `tests/unit/dplay_wire_test.c` | `dplay_wire.c` (both hosts): `wbuf`/`rbuf` wire framing and overflow rejection, TCP stream fragmentation and 128 KiB / malformed-frame reassembly (`dpw_rx`), UDP discovery probes/replies and stale-address eviction (`dpw_found_should_update_addr`), `[sync]` stability/formatting/comparison (`dpw_sync`), and `--mp-port` / `SWGB_PORT_BASE` resolution |
+| `tools` | `tests/unit/test_tools.py` | the Python side, as above, plus test-folder creation (`ensure_game` resetting `player.nf*` and hive `Screen Size` to `800x600`), `perf_ab.py`'s figures and round-by-round ratio, `mp_pair.py`'s per-player options (`--ai`, `--setup-chat`, `--victory`, `--setup-drop`), port resolution and sync-record compare, `soak.py --screen` (base and `--cc`), `DuplicateHelpers` AST guard across `tools/`, `HostCliFlags` diff between `host.c`/`src/linux/main.c` flags and `usage()`, `checks.unit`'s JUnit/CMake helpers, and `machine_paths.py` |
 
 They run on GitHub Actions (`.github/workflows/unit.yml`): `unit` (`windows-latest`)
 and `linux-unit` (`ubuntu-latest`) both build `tests/CMakeLists.txt` with
@@ -541,7 +541,9 @@ comparison, fixed in `host.c` and `coverage.c`).
 `--cc` runs the expansion: `swgbrecomp_cc.exe`, `work\battlegrounds_x1.exe`
 and the `clone-campaigns` game folder by default, its Single Player menu
 (Standard Game and Saved Game a row lower than the base game's, Episode II
-Campaigns where Campaigns is), its nine civilizations and its two Episode
+Campaigns where Campaigns is), `--screen 800|1024|1280` (with centered in-game
+HUD panel coordinates for `1024`/`1280`, exercised by `soak/cc-monkey-1024`
+and `soak/cc-monkey-1280`), its nine civilizations and its two Episode
 II campaigns. `--civs A,B` gives the computers those civilizations in turn,
 `--my-civ` the player's, `--campaign` names the campaign. The endgame modes
 (`defeat` .. `load`) script the base game's OOM-9 campaign and are refused
@@ -550,6 +552,7 @@ Steam's `battlegrounds_cc.exe` (the widescreen mod) is at 2560x1440.
 
 ```
 py -3 tools\soak.py --cc --mode skirmish --minutes 28 --civs Confederacy,Republic --my-civ Republic
+py -3 tools\soak.py --cc --mode monkey --screen 1280 --minutes 25
 py -3 tools\soak.py --cc --mode campaign --campaign "Galactic Republic" --minutes 25
 py -3 tools\seeds_from_logs.py --cc work\soak\...\run.log
 ```
@@ -558,7 +561,8 @@ py -3 tools\seeds_from_logs.py --cc work\soak\...\run.log
 
 ```
 py -3 tools\mp_pair.py [--players 2-4] [--minutes 20] [--activity idle|habits|busy] [--seed S] [--cc]
-                       [--chat] [--drop WHO@MIN] [--quit WHO@MIN] [--resign WHO@MIN] [--save MIN [--restore]]
+                       [--ai N] [--setup-chat] [--chat] [--victory] [--drop WHO@MIN] [--setup-drop WHO]
+                       [--quit WHO@MIN] [--resign WHO@MIN] [--save MIN [--restore]]
                        [--wsl WHO] [--run [WHO=]EXE ...] [--host-arg WHO=SWITCHES ...] [--game DIR] [--port N]
 ```
 

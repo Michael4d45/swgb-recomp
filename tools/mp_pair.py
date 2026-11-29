@@ -1,7 +1,8 @@
 """A LAN game between two to four recomp instances, played and checked.
 
     py -3 tools\\mp_pair.py [--players N] [--minutes M] [--activity idle|habits|busy] [--seed S] [--cc]
-                            [--chat] [--drop WHO@MIN] [--quit WHO@MIN] [--resign WHO@MIN]
+                            [--ai N] [--setup-chat] [--chat] [--victory]
+                            [--drop WHO@MIN] [--quit WHO@MIN] [--resign WHO@MIN] [--setup-drop WHO]
                             [--save MIN [--restore]] [--wsl WHO]
                             [--run [WHO=]EXE ...] [--host-arg WHO=ARGS ...]
                             [--exe GUEST] [--game DIR] [--out DIR] [--port-base N]
@@ -42,10 +43,16 @@ Each player's game folder is DIR-mpK (hard links to DIR, as soak.py makes them; 
 folder is a different player profile only in its registry hive, so every player has the profile's
 name.
 
+  --ai N          add N computer players on the setup screen (0..6; players + ai <= 8)
+  --setup-chat    A and B exchange setup-screen chat lines before Start Game
   --chat          every player sends two chat lines in the game ("mpchat" + player + number); each
                   must reach every other player (dplay.c logs each chat line the game takes in:
                   "[mp] chat from player N ...") and be drawn there (in a shot a few seconds later,
                   pixels of the sender's chat colour at the left of the map)
+  --victory       non-host resigns ~45s into the match so A achieves Conquest victory
+                  and both sides stay in sync cleanly into the end-of-game screens
+  --setup-drop WHO  kill WHO on the setup screen before Start Game (tests setup-screen host
+                    migration when WHO is A); surviving peers start and play to the watchdog
   --drop WHO@MIN  WHO's process is killed (its own PID) MIN minutes into the game. A joiner: the
                   game shows the others its Multiplayer Status ("Player Dropped"; vote Wait,
                   Continue Game or Save and Exit); they vote Continue Game, play on to the end
@@ -99,6 +106,11 @@ MP_JOIN = (602, 402)             # ... Join
 MP_ROW0 = (600, 238)             # ... the first game in the list
 SETUP_READY = (88, 517)          # the multiplayer setup screen: I'm Ready!
 SETUP_START = (118, 568)         # ... Start Game (the host's)
+SETUP_CHAT_BOX = (116, 456)      # ... setup chat edit box
+SETUP_CHEATS = (624, 476)        # ... Allow Cheats check box
+SETUP_SLOT_ARROW_X, SETUP_SLOT_X = 41, 80                # ... player slot drop-down arrow & item column
+SETUP_SLOT_Y0, SETUP_SLOT_STEP, SETUP_SLOT_AI_DY = 95, 24, 25
+CANCELED_OK = (400, 328)         # "The game was canceled." -> OK
 # The game menu in a multiplayer game (F10): Quit Current Game, Resign, Save, Save And Exit,
 # Options, About, Cancel. Single player's (Layout.game_menu) has no Resign: Save is a row higher.
 MP_MENU = {'quit': (408, 178), 'resign': (408, 218), 'save': (408, 251), 'save_exit': (408, 284)}
@@ -115,15 +127,15 @@ WSL_DISTRO = os.environ.get('WSL_DISTRO', 'Ubuntu')
 WSL_CHECKOUT = os.environ.get('WSL_CHECKOUT', '')   # a Linux path: the checkout with build-linux/
 
 
-def start_at(n, restore=False):
+def start_at(n, restore=False, ai=0, setup_chat=False):
     """When A clicks Start Game (seconds after its main menu): every joiner has clicked I'm Ready
     (the last at 57 + B_DELAY * (n - 1) on A's clock), with room for a slow one."""
-    return 78 + B_DELAY * (n - 2) + (10 if restore else 0)
+    return 78 + B_DELAY * (n - 2) + (10 if restore else 0) + (4 * ai if ai else 0) + (12 if setup_chat else 0)
 
 
-def menu_part(s, lay, who, k, n, out, restore=False):
+def menu_part(s, lay, who, k, n, out, restore=False, ai=0, setup_chat=False, victory=False, setup_drop=None):
     """The menus, timed from this player's main menu."""
-    start = start_at(n, restore)
+    start = start_at(n, restore, ai, setup_chat)
     # Pick 800x600 on Options first: the live game's HUD and dialog clicks are 800x600,
     # regardless of what Screen Size the folder's registry hive inherited.
     t0 = screens.set_screen(s, 2, 800)
@@ -137,7 +149,13 @@ def menu_part(s, lay, who, k, n, out, restore=False):
         s.click(43 + o, SETUP_READY)
     elif who == 'a':
         s.click(16 + o, MP_CREATE)
-        s.click(33 + o, SETUP_READY)
+        t_cfg = 26 + o
+        for j in range(ai):
+            ry = SETUP_SLOT_Y0 + SETUP_SLOT_STEP * (n + j)
+            s.click(t_cfg + 4 * j, (SETUP_SLOT_ARROW_X, ry))
+            s.click(t_cfg + 4 * j + 1.5, (SETUP_SLOT_X, ry + SETUP_SLOT_AI_DY))
+        t_cfg += 4 * ai
+        s.click(max(33 + o, t_cfg), SETUP_READY)
     else:
         # the LAN connection: its games appear by themselves. A folder that last used it
         # (the Windows farm's) has it selected already; a new one has "Internet", whose
@@ -148,8 +166,16 @@ def menu_part(s, lay, who, k, n, out, restore=False):
         s.click(34 + r + o, MP_ROW0)   # again: Clone Campaigns' list drops the selection when it refreshes
         s.click(35 + r + o, MP_JOIN)
         s.click(45 + r + o, SETUP_READY)
+    if setup_chat and who in ('a', 'b'):
+        tc = start - (18 if who == 'a' else 11) - B_DELAY * k
+        s.click(tc, SETUP_CHAT_BOX)
+        for m, ch in enumerate('setupchat' + who):
+            s.at(tc + 1 + 0.25 * m, ch)
+        s.at(tc + 4, 'enter')
+    if setup_drop and k == n - 1:
+        s.at(start - 20 - B_DELAY * k, 'shot=%s' % os.path.join(out, 'setup_ready.bmp'))
     s.at(start - 3 - B_DELAY * k, 'shot=%s' % os.path.join(out, 'setup.bmp'))
-    if who == 'a':
+    if who == 'a' and not setup_drop:
         s.click(start, SETUP_START)
 
 
@@ -204,6 +230,17 @@ def game_plan(rnd, lay, who, k, n, args, out, phase=''):
         s.at(t + 21, 'shot=%s' % os.path.join(out, 'saved.bmp'))
         quiet.append((t - 2, t + 22))
     stop = end - 10
+    if getattr(args, 'victory', False) and not phase:
+        t_win = max(35.0, min(end - 35.0, args.minutes * 60 - 45.0))
+        if who != 'a':
+            s.click(t_win, lay.hud['menu'])
+            s.at(t_win + 2, 'shot=%s' % os.path.join(out, 'resign_menu.bmp'))
+            s.click(t_win + 3, MP_MENU['resign'])
+            s.at(t_win + 5, 'shot=%s' % os.path.join(out, 'resign_sure.bmp'))
+            s.click(t_win + 6, MENU_YES)
+        s.at(t_win + 16, 'shot=%s' % os.path.join(out, 'victory_screen.bmp'))
+        quiet.append((t_win - 2, end))
+        stop = min(stop, t_win - 3)
     for spec, how in ((args.quit, 'quit'), (args.resign, 'resign')):
         if spec and spec[0] == who and not phase:
             t = spec[1] * 60
@@ -247,12 +284,19 @@ def game_plan(rnd, lay, who, k, n, args, out, phase=''):
 
 def script(lay, who, k, n, args, out, phase=''):
     """One player's --keys script (the menus) and its watchdog (seconds)."""
+    ai = getattr(args, 'ai', 0)
+    setup_chat = getattr(args, 'setup_chat', False)
+    victory = getattr(args, 'victory', False)
+    setup_drop = getattr(args, 'setup_drop', None) if not phase else None
     m = runner.Script()
-    menu_part(m, lay, who, k, n, out, restore=bool(phase))
+    menu_part(m, lay, who, k, n, out, restore=bool(phase),
+              ai=0 if phase else ai, setup_chat=False if phase else setup_chat,
+              victory=False if phase else victory, setup_drop=setup_drop)
     text = 'on:%s\n%s\n' % (ON_MENU, m.text())
     # A's watchdog: its menu, Start, the load, the game, a margin; each joiner's ends earlier
     # (it starts B_DELAY later and plays STEP less), so A sees players leave, not a lost host.
-    wd = TO_MENU + start_at(n, bool(phase)) + LOAD + (30 if phase else 0) + args.minutes * 60 + 20
+    wd = (TO_MENU + start_at(n, bool(phase), 0 if phase else ai, False if phase else setup_chat)
+          + (35 if setup_drop else 0) + LOAD + (30 if phase else 0) + args.minutes * 60 + 20)
     return text, int(wd - (B_DELAY + STEP) * k)
 
 
@@ -304,6 +348,7 @@ def compare_all(recs):
 
 
 CHAT_RX = re.compile(r'^\[mp\] chat from player (\d+) \((\w+)\) to (\w+) \((\w+)\): "(.*)"$')
+SETUP_CHAT_RX = re.compile(r'^\[mp\] setup chat from player (\d+) \((\w+)\) to (\w+) \((\w+)\): "(.*)"$')
 DEPART = re.compile(r'^\[dplay\] (?:player ([0-9A-F]{8}) \(.*\) left|(the host is gone: session lost)|'
                     r'connection \d+ silent for 30 s: dropped)(?: \(([\d.]+) s\))?$')
 LEFT = re.compile(r'^\[dplay\] (?:Close \(client\)|DestroyPlayer [0-9A-F]{8}) \(([\d.]+) s\)')
@@ -341,6 +386,12 @@ MIGRATION = re.compile(r'^\[dplay\] (the host is gone \(.*|client \d+ .* is back
 def migration(log):
     """What a log says of a host migration (dplay.c): who took over, who came back."""
     return [l[8:] for l in open(log, encoding='utf-8', errors='replace').read().splitlines() if MIGRATION.match(l)]
+
+
+def setup_chats(log):
+    """Setup-screen chat lines a log took in ({text: player})."""
+    lines = open(log, encoding='utf-8', errors='replace').read().splitlines()
+    return {m.group(5): int(m.group(1)) for m in map(SETUP_CHAT_RX.match, lines) if m}
 
 
 # The colour the game draws a player's chat line in (player 1, 2, ...): measured on the shots.
@@ -482,16 +533,32 @@ def play(args, phase=''):
     # logged once it has held still a second)
     tails = {w: Tail(os.path.join(outs[w], 'run.log')) for w in procs}
     nxt = {w: 0 for w in procs}
+    setup_drop = getattr(args, 'setup_drop', None) if not phase else None
+    leader = 'b' if setup_drop == 'a' else 'a'
     g0, dropped, drop_wall, hung = None, None, None, set()
+    setup_ids, setup_ready_done = set(), False
+    migr_host, migr_rejoined, setup_started, lobby_closed, setup_stop_at, setup_shot_sent = None, set(), False, set(), None, False
     chat_shots = {w: [] for w in procs}
     votes = {}
     while any(p.poll() is None for p in procs.values()):
         now = time.time()
         for w in procs:
             for l in tails[w].lines():
-                if g0 is None and w == 'a' and l.startswith('[sync]'):
+                if setup_drop and dropped is None:
+                    if ME.match(l):
+                        setup_ids.add(w)
+                    if w == WHO[n - 1] and '[shot] ' in l and 'setup_ready.bmp' in l:
+                        setup_ready_done = True
+                if setup_drop and dropped is not None and not setup_started:
+                    if '[dplay]' in l and 'hosts now' in l:
+                        migr_host = w
+                    if '[dplay]' in l and 'rejoined' in l:
+                        migr_rejoined.add(w)
+                    if '[dplay] Close (' in l:
+                        lobby_closed.add(w)
+                if g0 is None and w == leader and l.startswith('[sync]'):
                     g0 = now - 6
-                    print('%sthe game started (%.0f s after A)' % (phase, g0 - starts['a']), flush=True)
+                    print('%sthe game started (%.0f s after %s)' % (phase, g0 - starts[leader], leader.upper()), flush=True)
                 if g0 is not None and STATUS_BOX in l and procs[w].poll() is None:
                     # Multiplayer Status opened (its chat line is a window): vote Continue Game,
                     # and again (a vote can come before the dialog takes clicks)
@@ -509,6 +576,42 @@ def play(args, phase=''):
                     with open(lives[w], 'a') as f:
                         f.write('0:%s\n' % for_host(args, w, 'shot=' + shot))
                     chat_shots[w].append(m.group(5))
+        if setup_drop and dropped is None and setup_ready_done and len(setup_ids) == n:
+            if procs[setup_drop].poll() is None:
+                runner.kill_tree(procs[setup_drop])
+                dropped, drop_wall = setup_drop, time.time()
+                print('%s killed on setup screen (pid %d)' % (setup_drop, procs[setup_drop].pid), flush=True)
+            else:
+                dropped = ''
+        if setup_drop and dropped and not setup_started:
+            nh = migr_host if setup_drop == 'a' else 'a'
+            survivors = {w for w in procs if w != dropped}
+            needed_rejoin = survivors - {nh} if nh else set()
+            if setup_drop == 'a' and drop_wall and lobby_closed >= survivors and now - drop_wall >= 8:
+                for sw in sorted(survivors):
+                    with open(lives[sw], 'a') as f:
+                        f.write('0:click:%d:%d\n' % CANCELED_OK)
+                setup_started = True
+                setup_stop_at = now + 2.5
+                print('setup canceled cleanly after creator %s dropped' % dropped, flush=True)
+            elif setup_drop != 'a' and drop_wall and now - drop_wall >= 8:
+                with open(lives[nh], 'a') as f:
+                    f.write('0:%s\n' % for_host(args, nh, 'shot=%s' % os.path.join(outs[nh], 'setup_migrated.bmp')))
+                    f.write('0:click:%d:%d\n' % SETUP_START)
+                setup_started = True
+                print('%s clicked Start Game after setup drop of %s' % (nh.upper(), dropped), flush=True)
+        if not setup_shot_sent and setup_stop_at is not None and now >= setup_stop_at - 1.5:
+            setup_shot_sent = True
+            for sw in sorted(w for w in procs if w != dropped):
+                if procs[sw].poll() is None:
+                    with open(lives[sw], 'a') as f:
+                        f.write('0:%s\n' % for_host(args, sw, 'shot=%s' % os.path.join(outs[sw], 'setup_canceled.bmp')))
+        if setup_stop_at is not None and now >= setup_stop_at:
+            for sw in sorted(w for w in procs if w != dropped):
+                if procs[sw].poll() is None:
+                    with open(lives[sw], 'a') as f:
+                        f.write('0:stop\n')
+            setup_stop_at = None
         if g0 is not None:
             t = now - g0
             for w in procs:
@@ -558,10 +661,10 @@ def play(args, phase=''):
     lost = {w: [] for w in procs}
     seen_leave = {w: None for w in procs}
     for w in procs:
-        if not started[w]:
-            problems.append('%s: the game never started (no sync record)' % w)
         if w == dropped:
             continue
+        if not started[w] and setup_drop != 'a':
+            problems.append('%s: the game never started (no sync record)' % w)
         if rc.get(w) != 4:
             problems.append('%s: exit %s' % (w, rc.get(w)))
         if ev[w]:
@@ -571,6 +674,8 @@ def play(args, phase=''):
             wall = starts[w] + t
             if x and x == leaver and leave_wall and wall >= leave_wall - 5:
                 seen_leave[w] = seen_leave[w] or wall
+            elif setup_drop == 'a' and x in procs and leave_wall and wall >= leave_wall - 5:
+                pass                                       # survivors close the canceled pre-game lobby
             elif x and x != w and wall >= planned[x] - 15:
                 pass                                       # its watchdog: the planned end
             elif w == leaver:
@@ -591,13 +696,22 @@ def play(args, phase=''):
                     problems.append('%s saw %s leave %.0f s after it left' % (w, leaver, t - leave_wall))
     if bad:
         problems.append('%d sync records differ' % len(bad))
-    if not shared:
+    if not shared and setup_drop != 'a':
         problems.append('no sync records shared')
-    if leaver:   # the others played on (the host: after a host migration): records after it left
+    if leaver and not setup_drop:   # the others played on (the host: after a host migration): records after it left
         after = max((r[1] for w in procs if w != leaver for _, r in recs[w]), default=0)
         before = max((r[1] for _, r in recs[leaver]), default=0)
         if after <= before:
             problems.append('no sync records after %s left' % leaver)
+    if getattr(args, 'setup_chat', False) and not phase:
+        schats = {w: setup_chats(l) for w, l in logs.items()}
+        for sender in ('a', 'b'):
+            words = 'setupchat' + sender
+            for w in procs:
+                if w == sender or leaver in (w, sender):
+                    continue
+                if words not in schats[w]:
+                    problems.append('%s never received setup chat "%s" from %s' % (w, words, sender))
     chat_report = {}
     if args.chat:
         for t, sender, words in chat_times(n, args.minutes, leave_at(args)):
@@ -619,6 +733,13 @@ def play(args, phase=''):
         for w in procs:
             if w != 'a' and not any('hosts now' in l or 'rejoined' in l for l in migr[w]):
                 problems.append('%s did not move to the new host' % w)
+        if setup_drop == 'a' and not any('discovery socket bound' in open(logs[w], encoding='utf-8', errors='replace').read()
+                                         for w in procs if w != 'a'):
+            problems.append('promoted host did not bind UDP discovery socket')
+    if setup_drop == 'a':
+        for w in procs:
+            if w != 'a' and '[dplay] Close (' not in open(logs[w], encoding='utf-8', errors='replace').read():
+                problems.append('%s did not cleanly close canceled lobby' % w)
     first = {w: next(((r[1], r[2]) for _, r in recs[w]), None) for w in procs}
     summary = {
         'phase': phase or 'game', 'players': n, 'port': args.port, 'exit': rc, 'wsl': sorted(args.wsl),
@@ -677,8 +798,12 @@ def main():
     ap.add_argument('--activity', choices=['idle', 'habits', 'busy'], default='habits')
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--cc', action='store_true', help='Clone Campaigns')
+    ap.add_argument('--ai', type=int, default=0, help='computer players added by A on the setup screen (0..6)')
+    ap.add_argument('--setup-chat', action='store_true', help='A and B send setup-screen chat before Start Game')
     ap.add_argument('--chat', action='store_true', help='chat lines from every player, checked on every other')
+    ap.add_argument('--victory', action='store_true', help='non-host resigns to verify victory/defeat and sync')
     ap.add_argument('--drop', type=who_at, default=None, help='WHO@MIN: kill that player\'s process MIN minutes in')
+    ap.add_argument('--setup-drop', choices=list(WHO), default=None, help='WHO: kill player on setup screen before Start Game')
     ap.add_argument('--quit', type=who_at, default=None, help='WHO@MIN: that player quits MIN minutes in')
     ap.add_argument('--resign', type=who_at, default=None, help='WHO@MIN: that player resigns MIN minutes in')
     ap.add_argument('--save', type=float, default=None, help='MIN: A saves the game MIN minutes in')
@@ -703,6 +828,17 @@ def main():
         ap.error('--restore needs --save')
     if args.drop and args.quit:
         ap.error('one of --drop and --quit')
+    if not 0 <= args.ai <= 6:
+        ap.error('--ai must be 0..6')
+    if args.players + args.ai > 8:
+        ap.error('--players + --ai must be at most 8')
+    if args.setup_drop:
+        if args.drop or args.quit or args.restore:
+            ap.error('--setup-drop cannot be combined with --drop, --quit, or --restore')
+        if args.setup_drop not in WHO[:args.players]:
+            ap.error('--setup-drop: player among %s' % WHO[:args.players])
+        if args.setup_drop == 'a' and args.players < 3 and args.ai < 1:
+            ap.error('--setup-drop a needs --players 3+ or --ai 1+')
     if any(w not in WHO[:args.players] for w in args.wsl):
         ap.error('--wsl: players among %s' % WHO[:args.players])
     if args.wsl and not WSL_CHECKOUT:

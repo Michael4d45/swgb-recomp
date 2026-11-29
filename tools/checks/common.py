@@ -30,7 +30,7 @@ ALIASES = {'l0': 'unit', 'l1': 'smoke', 'l2': 'functional', 'l3': 'soak', 'l4': 
 
 DEFAULT_TEST_PORT_BASE = 2340
 MP_PORT_SPAN = 4
-MP_MAX_OFFSET = 28              # eight MP checks * 4 ports = 2340..2371 by default
+MP_MAX_OFFSET = 44              # twelve MP checks * 4 ports = 2340..2387 by default
 
 
 def resolve_port_base(cli_port=None, env=os.environ, default=DEFAULT_TEST_PORT_BASE, max_offset=MP_MAX_OFFSET):
