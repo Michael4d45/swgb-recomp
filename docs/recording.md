@@ -122,11 +122,11 @@ are under the victory fanfare).
 - **DirectSound 3D, `IDirectSound8`, notifications:** the game uses none of
   them. A `QueryInterface` the proxy does not answer itself goes to the real
   object, and the log says so the first time.
-- **Linux and macOS** (`src/linux`): `--record` there has no sound yet. The
-  mix is win32hle's (`pcrecomp/runtime/win32hle/dsound.c`, `mix()` on SDL's
-  audio thread, films and music through `hle_audio_stream_*`). Two ways:
-  a tap in `mix()` that hands each mixed block to the host (a pcrecomp
-  change), timed by SDL's audio clock and cut to the video at the end, as
-  here; or SDL's `disk` audio driver (`SDL_AUDIODRIVER=disk`,
-  `SDL_DISKAUDIOFILE`) for a muted run, which writes the mix to a file in
-  real time.
+- **Linux and macOS (`src/linux/recaudio.c`):** `--record` taps win32hle's
+  software mixer (`hle_dsound_mix_hook` in `dsound.c`, pre-master so muted
+  headless runs under `SDL_AUDIODRIVER=dummy` still capture full audio,
+  covering DirectSound buffers, films and CD music), aligns blocks to the
+  monotonic clock shared with the 30 fps video thread (`linux_rec_clock_ms`),
+  pads or trims the WAV to the video's exact frame length, and muxes AAC
+  192 kb/s audio into the mp4 with `ffmpeg`. Verified on Linux with
+  `record/base`, `record/cc`, and `audio/base`.

@@ -45,12 +45,12 @@ already has what Track 2 is adding to softdd: sharp, smooth, CRT, nearest
 and integer scaling, letterboxing, F11 fullscreen and mouse mapping. Making
 softdd portable would mean writing a GDI for it, which win32hle already is.
 
-softdd's palette-true 8-bit text and EDIT compose are done on this track;
-remaining gaps are below.
-`--shot` and `--record` are the native host's own (`main.c`, through
-`hle_dd_frame`), as in Red Alert 2's. `--record` there has the picture only:
-the Windows host's sound comes from a DirectSound proxy (`recaudio.c`), and
-here the mix is win32hle's ([recording.md](recording.md), "Not done").
+softdd's palette-true 8-bit text (including `DrawTextA` for chat lines and
+tooltips) and EDIT compose are done on this track; remaining gaps are below.
+`--shot` and `--record` are the native host's own (`main.c`, `recaudio.c`,
+through `hle_dd_frame` and win32hle's `hle_dsound_mix_hook`), muxing the
+44.1 kHz stereo mix (DirectSound buffers, films and CD music) into the mp4
+even on muted headless runs ([recording.md](recording.md)).
 
 ### The lifted C under clang (preferred) or gcc
 

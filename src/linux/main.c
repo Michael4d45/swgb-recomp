@@ -80,18 +80,23 @@ static void temp_make(void) {
     swgb_temp_drive = 'T';
     hle_set_drive('T', g_temp_dir);
 }
-static void temp_remove(void) {
-    if (!g_temp_dir[0]) return;
-    DIR* d = opendir(g_temp_dir);
+static void rm_tree(const char* dir) {
+    DIR* d = opendir(dir);
     struct dirent* e;
     while (d && (e = readdir(d))) {
         char p[PATH_MAX + 260];
-        if (e->d_name[0] == '.') continue;
-        snprintf(p, sizeof p, "%s/%s", g_temp_dir, e->d_name);
-        unlink(p);
+        struct stat st;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) rm_tree(p);
+        else unlink(p);
     }
     if (d) closedir(d);
-    rmdir(g_temp_dir);
+    rmdir(dir);
+}
+static void temp_remove(void) {
+    if (!g_temp_dir[0]) return;
+    rm_tree(g_temp_dir);
     g_temp_dir[0] = 0;
 }
 int  swgb_test_run;
@@ -191,42 +196,61 @@ static void* shot_thread(void* unused) {
     return NULL;
 }
 
-/* --record out.mp4: 30 frames a second against the clock, piped to ffmpeg,
- * so the mp4 plays at the game's real speed (as softdd records on Windows).
+/* --record out.mp4: 30 frames a second against the monotonic clock, piped to
+ * ffmpeg, so the mp4 plays at the game's real speed (as softdd records on
+ * Windows), with the pre-master mix muxed in at close (recaudio.c).
  * --frames N closes it after N and ends the run. */
 static const char* g_record;
 static long g_record_frames;
+static long g_rec_written;
+static int g_rec_closed;
 static FILE* g_ffmpeg;
 static pthread_mutex_t g_rec_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void record_close(void) {
+static void record_close(int mux) {
+    long frames = 0;
+    int had_video = 0;
     pthread_mutex_lock(&g_rec_lock);
-    if (g_ffmpeg) { pclose(g_ffmpeg); g_ffmpeg = NULL; fprintf(stderr, "[record] closed %s\n", g_record); }
+    g_rec_closed = 1;
+    if (g_ffmpeg) {
+        pclose(g_ffmpeg);
+        g_ffmpeg = NULL;
+        frames = g_rec_written;
+        had_video = 1;
+        fprintf(stderr, "[record] closed %s (%ld frames)\n", g_record, frames);
+    }
     pthread_mutex_unlock(&g_rec_lock);
+    if (had_video && mux) linux_recaudio_finish(frames, 30);
 }
-static void on_exit_close(int code) { (void)code; dplay_finish(); profile_finish(); record_close(); temp_remove(); }
+static void on_exit_close(int code) { (void)code; dplay_finish(); profile_finish(); record_close(1); temp_remove(); }
 
 static void* record_thread(void* unused) {
     (void)unused;
     int rec_w = 0, rec_h = 0;
     long n = 0;
+    double t0_ms = 0.0;
     frame_buf fb = { NULL, 0 };
-    uint32_t next = hle_ticks_ms();
     for (;;) {
-        next += 33;
-        int32_t wait = (int32_t)(next - hle_ticks_ms());
-        if (wait > 0) usleep((useconds_t)wait * 1000u);
+        if (n > 0) {
+            double due = t0_ms + (double)n * (1000.0 / 30.0);
+            double wait = due - linux_rec_clock_ms();
+            if (wait > 0.0) usleep((useconds_t)(wait * 1000.0));
+        } else {
+            usleep(10000);
+        }
         int w, h;
         if (!grab(&fb, &w, &h)) continue;
         pthread_mutex_lock(&g_rec_lock);
-        if (!g_ffmpeg && n) { pthread_mutex_unlock(&g_rec_lock); return NULL; }   /* closed */
+        if (g_rec_closed) { pthread_mutex_unlock(&g_rec_lock); free(fb.rgb); return NULL; }
         if (!g_ffmpeg) {
             char cmd[PATH_MAX + 256];
             rec_w = w, rec_h = h;                         /* a later mode is cropped or padded to the first */
-            snprintf(cmd, sizeof cmd, "ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgb24 -s %dx%d -r 30 -i - "
+            snprintf(cmd, sizeof cmd, "ffmpeg -nostdin -loglevel error -y -f rawvideo -pix_fmt rgb24 -s %dx%d -r 30 -i - "
                      "-c:v libx264 -preset veryfast -pix_fmt yuv420p '%s'", rec_w, rec_h, g_record);
             g_ffmpeg = popen(cmd, "w");
-            if (!g_ffmpeg) { fprintf(stderr, "[record] cannot start ffmpeg\n"); pthread_mutex_unlock(&g_rec_lock); return NULL; }
+            if (!g_ffmpeg) { fprintf(stderr, "[record] cannot start ffmpeg\n"); pthread_mutex_unlock(&g_rec_lock); free(fb.rgb); return NULL; }
+            t0_ms = linux_rec_clock_ms();
+            linux_recaudio_start(t0_ms, g_record);
             fprintf(stderr, "[record] %dx%d at 30 fps -> %s\n", rec_w, rec_h, g_record);
         }
         static uint8_t pad[4096 * 3];
@@ -236,11 +260,13 @@ static void* record_thread(void* unused) {
             else fwrite(pad, 3, (size_t)rec_w, g_ffmpeg);
         }
         int bad = ferror(g_ffmpeg);
+        if (!bad) g_rec_written = ++n;
         pthread_mutex_unlock(&g_rec_lock);
-        if (bad) { fprintf(stderr, "[record] ffmpeg stopped taking frames\n"); record_close(); return NULL; }
-        if (++n == g_record_frames) {
+        if (bad) { fprintf(stderr, "[record] ffmpeg stopped taking frames\n"); record_close(1); free(fb.rgb); return NULL; }
+        if (g_record_frames && n == g_record_frames) {
             fprintf(stderr, "[record] %ld frames: stopping (--frames)\n", n);
-            record_close();
+            record_close(1);
+            free(fb.rgb);
             hle_exit(0);
         }
     }
@@ -408,7 +434,7 @@ static void on_fault(int sig, siginfo_t* si, void* uc) {
     char why[96];
     snprintf(why, sizeof why, "fault: signal %d, address %p", sig, si->si_addr);
     report(why);
-    record_close();
+    record_close(0);
     fflush(stderr);
     _exit(3);
 }
@@ -494,22 +520,53 @@ static int cd_try(const char* dir, char* full, size_t n) {
 #endif
     return 1;
 }
-static void cd_pick(const char* dir) {
-    char full[PATH_MAX], home_buf[PATH_MAX], local_buf[PATH_MAX];
+static void cd_pick(const char* dir, const char* exe_full, const char* game_full) {
+    char full[PATH_MAX], home_buf[PATH_MAX], local_buf[PATH_MAX], exe_disc[PATH_MAX], parent_buf[PATH_MAX];
     const char* home = getenv("HOME");
     if (!dir || !*dir) dir = getenv("SWGB_CD");
     if (!dir || !*dir) dir = getenv("CD_DRIVE");
+    exe_disc[0] = parent_buf[0] = home_buf[0] = local_buf[0] = 0;
+    if (exe_full && *exe_full) {
+        const char* sl = strrchr(exe_full, '/');
+        if (sl && (size_t)(sl - exe_full) + 6 < sizeof exe_disc)
+            snprintf(exe_disc, sizeof exe_disc, "%.*s/disc", (int)(sl - exe_full), exe_full);
+    }
+    if (game_full && *game_full) {
+        const char* sl = strrchr(game_full, '/');
+        if (sl && sl > game_full && (size_t)(sl - game_full) < sizeof parent_buf)
+            snprintf(parent_buf, sizeof parent_buf, "%.*s", (int)(sl - game_full), game_full);
+    }
     if (home && *home) {
         snprintf(home_buf, sizeof home_buf,
                  "%s/.steam/steam/steamapps/common/STAR WARS - Galactic Battlegrounds Saga", home);
         snprintf(local_buf, sizeof local_buf,
                  "%s/.local/share/Steam/steamapps/common/STAR WARS - Galactic Battlegrounds Saga", home);
-    } else {
-        home_buf[0] = local_buf[0] = 0;
     }
-    if ((!dir || !*dir || !cd_try(dir, full, sizeof full)) &&
-        !(home_buf[0] && cd_try(home_buf, full, sizeof full)) &&
-        !(local_buf[0] && cd_try(local_buf, full, sizeof full))) {
+    int found = (dir && *dir && cd_try(dir, full, sizeof full)) ||
+                (exe_disc[0] && cd_try(exe_disc, full, sizeof full)) ||
+                (parent_buf[0] && cd_try(parent_buf, full, sizeof full)) ||
+                (home_buf[0] && cd_try(home_buf, full, sizeof full)) ||
+                (local_buf[0] && cd_try(local_buf, full, sizeof full));
+    /* Steam / full-install game folders carry all campaign media, music and
+     * videos on disk and need no physical play disc, yet the game still reads
+     * HKLM\...\CDPath (sub_00427700) to unlock Single Player and show "CD 1.1"
+     * in Multiplayer setup. Seed an empty stand-in D: drive when the install is
+     * complete so two Linux hosts start multiplayer without --cd / SWGB_CD. */
+    if (!found && game_full && *game_full && g_temp_dir[0] &&
+        (ci_exists(game_full, "campaign/media/xc1s1_beg.mm") ||
+         ci_exists(game_full, "xlogo1.avi") ||
+         ci_exists(game_full, "music") ||
+         ci_exists(game_full, "battlegrounds_x1.exe"))) {
+        char d1[PATH_MAX + 16], d2[PATH_MAX + 32];
+        snprintf(full, sizeof full, "%s/disc", g_temp_dir);
+        snprintf(d1, sizeof d1, "%s/Game", full);
+        snprintf(d2, sizeof d2, "%s/Avi", d1);
+        mkdir(full, 0755);
+        mkdir(d1, 0755);
+        mkdir(d2, 0755);
+        found = 1;
+    }
+    if (!found) {
         printf("  no play disc: mount " CD_NAME " and pass --cd DIR (or set SWGB_CD)\n");
         printf("  without it, Single Player stops on \"insert a game CD\"\n");
         return;
@@ -676,7 +733,7 @@ int main(int argc, char** argv) {
 #else
     printf("Galactic Battlegrounds recomp host (native Linux)\n  lifted functions in dispatch: %u\n", recomp_dispatch_count);
 #endif
-    cd_pick(cd);
+    cd_pick(cd, exe_full, game_full);
 
     pe_image img;
     if (recomp_pe_map(exe_full, &img) != 0 || img.base != IMAGE_BASE) {
@@ -718,7 +775,7 @@ int main(int argc, char** argv) {
     if (getenv("SWGB_MSG_TRACE")) hle_proc_hook = msg_trace;
     g_prev_primary_hook = hle_dd_primary_hook;
     hle_dd_primary_hook = on_primary;
-    if (g_record) spawn(record_thread);
+    if (g_record) { linux_recaudio_init(); spawn(record_thread); }
     if (g_shots) spawn(shot_thread);
     keys_start(g_steps, g_nsteps, g_live_file, key_run);
     if (g_watchdog_s) spawn(watchdog);

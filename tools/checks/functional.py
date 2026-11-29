@@ -529,8 +529,6 @@ def audio_db_per_second(mp4, rate=8000):
 
 def record_fn(kind):
     def fn(ctx, r):
-        if not WIN:
-            return r.skip('--record has no sound on the win32hle host yet (docs/recording.md, "Not done")')
         if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
             return r.skip('no ffmpeg or ffprobe on PATH: --record needs them')
         lay = LAYOUT[kind]
@@ -638,8 +636,6 @@ def stereo_windows(mp4, a, b):
 def sliders_fn(kind):
     def fn(ctx, r):
         import math
-        if not WIN:
-            return r.skip('--record has no sound on the win32hle host yet (docs/recording.md, "Not done")')
         if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
             return r.skip('no ffmpeg or ffprobe on PATH: --record needs them')
         lay = LAYOUT[kind]
