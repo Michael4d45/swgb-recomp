@@ -89,6 +89,10 @@ versions follow [SemVer](https://semver.org/).
   `linux-host` in `.github/workflows/unit.yml`, through
   `tools/compile_hosts.sh`: every object of `swgbrecomp` and
   `swgbrecomp_cc`, no lift), so a broken host source fails a check.
+- `tests/unit/softdd_test.c` (`unit/softdd` in `tools/test.py` and CI):
+  verifies `softdd.c` 1:1/clipped/scroll/color-key blits, COM lifetimes for
+  back buffers, z-buffers, palettes and clippers with zero GDI handle leaks,
+  and exit code 6 diagnostics.
 ### Changed
 - Shared platform-neutral host code across Windows (`src/runtime`) and native
   Linux/macOS (`src/linux`): `keyscript.c` (window places, script runner and
@@ -143,6 +147,14 @@ versions follow [SemVer](https://semver.org/).
   habits. The lift's size is 5.4M lines everywhere (it said 3.9M in places).
 
 ### Fixed
+- `softdd.c` COM lifetimes and resource-failure diagnostics: release attached
+  back buffers and z-buffers via `s_Release` instead of freeing the back
+  buffer unconditionally, release attached palettes and clippers in
+  `surf_free`, AddRef handles returned by `GetPalette`/`GetClipper`, deselect
+  the previous `g_comp_hbm` before `DeleteObject` in `compose`, handle
+  horizontal right-overlapping color-keyed blits, and separate surface
+  allocation / `--record` `ffmpeg` launch failures from exit code 5 to exit
+  code 6 (`GetLastError` + `GetGuiResources` GDI/USER handle counts).
 - `--res`: the Technology Tree background and Tech Level markers stopped halfway
   down at 2560 x 1440 (leaving lower unit rows over black), and the Hotkeys
   menu opened as a small 800 x 600 box centred in the widescreen frame.

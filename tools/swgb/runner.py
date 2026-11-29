@@ -22,7 +22,7 @@ EVENTS = re.compile(r'ICALL: unresolved|ITAIL: unresolved|=== fault|\[not-lifted
                     r'\[coverage\]|\[eh32\] funclet .* not lifted|STUB:')
 # The host's exit codes (-1: a tool ended a run that went past its time).
 EXIT = {0: 'exited', 2: 'not-lifted stub', 3: 'fault', 4: 'survived (watchdog)', 5: 'unresolved icall',
-        -1: 'timed out'}
+        6: 'host resource failure', -1: 'timed out'}
 
 
 # ---- where things are ----------------------------------------------------------------------------

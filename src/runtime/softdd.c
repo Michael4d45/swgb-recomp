@@ -28,6 +28,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <ddraw.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,10 @@
 #include "softdd_int.h"
 #include "present.h"
 #include "recaudio.h"
+
+/* Exit code 5 is reserved for unresolved indirect calls (coverage.c); host
+ * resource or external-process failures exit with 6 so logs diagnose them. */
+#define SOFTDD_EXIT_RESOURCE 6
 
 int         softdd_headless;
 int         softdd_scale = 0;   /* --scale N; 0: fit the screen */
@@ -155,6 +160,12 @@ static void surf_pixfmt(Surf* s, DDPIXELFORMAT* pf) {
 
 static Surf* surf_new(int w, int h, DWORD caps) {
     Surf* s = (Surf*)calloc(1, sizeof *s);
+    if (!s) {
+        fprintf(stderr, "[softdd] out of memory for %dx%d surface\n", w, h);
+        softdd_finish();
+        fflush(stderr);
+        exit(SOFTDD_EXIT_RESOURCE);
+    }
     s->lpVtbl = &surf_vt;
     s->v3 = &surf3_vt;
     s->refs = 1;
@@ -172,17 +183,47 @@ static Surf* surf_new(int w, int h, DWORD caps) {
     s->pitch = (w * (s->bpp / 8) + 3) & ~3;
     DWORD size = SURF_SLACK + (DWORD)(s->pitch * h) + SURF_SLACK;
     void* gdi_bits = NULL;
+    DWORD err = 0;
+    const char* fail = NULL;
     s->map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, size, NULL);
-    s->view = s->map ? MapViewOfFile(s->map, FILE_MAP_ALL_ACCESS, 0, 0, size) : NULL;
-    s->hbm = s->view ? CreateDIBSection(NULL, bmi_of(s), DIB_RGB_COLORS, &gdi_bits, s->map, SURF_SLACK) : NULL;
-    if (!s->hbm) { fprintf(stderr, "[softdd] CreateDIBSection %dx%d failed\n", w, h); exit(5); }
+    if (!s->map) {
+        err = GetLastError();
+        fail = "CreateFileMappingA";
+    } else {
+        s->view = MapViewOfFile(s->map, FILE_MAP_ALL_ACCESS, 0, 0, size);
+        if (!s->view) {
+            err = GetLastError();
+            fail = "MapViewOfFile";
+        } else {
+            s->hbm = CreateDIBSection(NULL, bmi_of(s), DIB_RGB_COLORS, &gdi_bits, s->map, SURF_SLACK);
+            if (!s->hbm) {
+                err = GetLastError();
+                fail = "CreateDIBSection";
+            }
+        }
+    }
+    if (!s->hbm) {
+        HANDLE proc = GetCurrentProcess();
+        fprintf(stderr, "[softdd] CreateDIBSection %dx%d (%dbpp) failed (%s, err=%lu, gdi=%lu, user=%lu)\n",
+                w, h, s->bpp, fail ? fail : "unknown", err,
+                GetGuiResources(proc, GR_GDIOBJECTS),
+                GetGuiResources(proc, GR_USEROBJECTS));
+        if (s->view) UnmapViewOfFile(s->view);
+        if (s->map) CloseHandle(s->map);
+        free(s);
+        softdd_finish();
+        fflush(stderr);
+        exit(SOFTDD_EXIT_RESOURCE);
+    }
     s->bits = (uint8_t*)s->view + SURF_SLACK;
     return s;
 }
 
 static void surf_free(Surf* s) {
+    if (s->pal) { s->pal->lpVtbl->Release(s->pal); s->pal = NULL; }
+    if (s->clip) { s->clip->lpVtbl->Release(s->clip); s->clip = NULL; }
     if (s->hdc) DeleteDC(s->hdc);
-    DeleteObject(s->hbm);
+    if (s->hbm) DeleteObject(s->hbm);
     if (s->view) UnmapViewOfFile(s->view);
     if (s->map) CloseHandle(s->map);
     free(s);
@@ -209,7 +250,11 @@ static void record_open(int w, int h) {
               "-c:v libx264 -preset veryfast -pix_fmt yuv420p \"%s\"", w, h, REC_FPS, softdd_record);
     g_rec_w = w, g_rec_h = h;
     g_rec = _popen(cmd, "wb");
-    if (!g_rec) { fprintf(stderr, "[softdd] cannot start ffmpeg for %s\n", softdd_record); exit(5); }
+    if (!g_rec) {
+        fprintf(stderr, "[softdd] cannot start ffmpeg for %s (errno=%d)\n", softdd_record, errno);
+        fflush(stderr);
+        exit(SOFTDD_EXIT_RESOURCE);
+    }
     g_rec_t0 = recaudio_clock_ms();
     recaudio_start(g_rec_t0, softdd_record);
     fprintf(stderr, "[softdd] recording %dx%d at %d fps -> %s\n", w, h, REC_FPS, softdd_record);
@@ -290,6 +335,7 @@ static void write_shot(Surf* s) {
 static Surf     g_comp;              /* the composed frame: a view, never handed out */
 static HBITMAP  g_comp_hbm;
 static HDC      g_comp_dc;
+static HGDIOBJ  g_comp_old;
 static DWORD    g_last_present;
 
 static int child_shown(HWND c, RECT* r) {
@@ -368,12 +414,22 @@ static void draw_child(HWND c, const RECT* r, HDC dc) {
 static Surf* compose(Surf* s) {
     if ((s->bpp != 8 && s->bpp != 16) || !has_children()) return s;
     if (!g_comp_hbm || g_comp.w != s->w || g_comp.h != s->h || g_comp.bpp != s->bpp) {
-        if (g_comp_hbm) DeleteObject(g_comp_hbm);
+        if (g_comp_hbm) {
+            if (g_comp_dc && g_comp_old) SelectObject(g_comp_dc, g_comp_old);
+            DeleteObject(g_comp_hbm);
+            g_comp_hbm = NULL;
+        }
         g_comp = *s;
         g_comp_hbm = CreateDIBSection(NULL, bmi_of(s), DIB_RGB_COLORS, (void**)&g_comp.bits, NULL, 0);
         if (!g_comp_hbm) return s;
-        if (!g_comp_dc) g_comp_dc = CreateCompatibleDC(NULL);
-        SelectObject(g_comp_dc, g_comp_hbm);
+        if (!g_comp_dc) {
+            g_comp_dc = CreateCompatibleDC(NULL);
+            if (!g_comp_dc) { DeleteObject(g_comp_hbm); g_comp_hbm = NULL; return s; }
+        }
+        {
+            HGDIOBJ prev = SelectObject(g_comp_dc, g_comp_hbm);
+            if (!g_comp_old) g_comp_old = prev;
+        }
     }
     g_comp.pal = s->pal;
     memcpy(g_comp.bits, s->bits, (size_t)s->pitch * s->h);
@@ -555,14 +611,20 @@ static void blit(Surf* dst, RECT dr, Surf* src, RECT sr, int keyed, DWORD lo, DW
         dw = dr.right - dr.left;
         dh = dr.bottom - dr.top;
         int up = src == dst && dr.top > sr.top;    /* overlapping scroll: bottom-up */
+        int revx = src == dst && dr.top == sr.top && dr.left > sr.left;
         if (dst->bpp == 8) {
             for (int k = 0; k < dh; k++) {
                 int y = up ? dh - 1 - k : k;
                 uint8_t* dp = dst->bits + (dr.top + y) * dst->pitch + dr.left;
                 uint8_t* sp = src->bits + (sr.top + y) * src->pitch + sr.left;
                 if (!keyed) { memmove(dp, sp, dw); continue; }
-                for (int x = 0; x < dw; x++)
-                    if (sp[x] < lo || sp[x] > hi) dp[x] = sp[x];
+                if (revx) {
+                    for (int x = dw - 1; x >= 0; x--)
+                        if (sp[x] < lo || sp[x] > hi) dp[x] = sp[x];
+                } else {
+                    for (int x = 0; x < dw; x++)
+                        if (sp[x] < lo || sp[x] > hi) dp[x] = sp[x];
+                }
             }
             return;
         }
@@ -571,8 +633,13 @@ static void blit(Surf* dst, RECT dr, Surf* src, RECT sr, int keyed, DWORD lo, DW
             uint16_t* dp = (uint16_t*)(dst->bits + (dr.top + y) * dst->pitch) + dr.left;
             uint16_t* sp = (uint16_t*)(src->bits + (sr.top + y) * src->pitch) + sr.left;
             if (!keyed) { memmove(dp, sp, dw * 2); continue; }
-            for (int x = 0; x < dw; x++)
-                if (sp[x] < lo || sp[x] > hi) dp[x] = sp[x];
+            if (revx) {
+                for (int x = dw - 1; x >= 0; x--)
+                    if (sp[x] < lo || sp[x] > hi) dp[x] = sp[x];
+            } else {
+                for (int x = 0; x < dw; x++)
+                    if (sp[x] < lo || sp[x] > hi) dp[x] = sp[x];
+            }
         }
         return;
     }
@@ -644,8 +711,13 @@ static ULONG WINAPI s_AddRef(IDirectDrawSurface* This) { return ++SELF->refs; }
 static ULONG WINAPI s_Release(IDirectDrawSurface* This) {
     LONG n = --SELF->refs;
     if (n == 0) {
-        if (SELF->back) surf_free(SELF->back);
+        Surf* back = SELF->back;
+        Surf* zbuf = SELF->zbuf;
+        SELF->back = NULL;
+        SELF->zbuf = NULL;
         if (g_dd && g_dd->primary == SELF) g_dd->primary = NULL;
+        if (back) s_Release((IDirectDrawSurface*)back);
+        if (zbuf) s_Release((IDirectDrawSurface*)zbuf);
         surf_free(SELF);
     }
     return n;
@@ -654,6 +726,7 @@ static HRESULT WINAPI s_AddAttachedSurface(IDirectDrawSurface* This, LPDIRECTDRA
     Surf* z = as_surf(a);
     if (!z || !(z->caps & DDSCAPS_ZBUFFER)) { UNIMPL("Surface::AddAttachedSurface (not a z-buffer)"); return DDERR_UNSUPPORTED; }
     z->refs++;
+    if (SELF->zbuf) s_Release((IDirectDrawSurface*)SELF->zbuf);
     SELF->zbuf = z;   /* the depth is gpu.c's own; this only keeps the game's bookkeeping */
     return DD_OK;
 }
@@ -664,15 +737,19 @@ static HRESULT WINAPI s_Blt(IDirectDrawSurface* This, LPRECT dr, LPDIRECTDRAWSUR
                            LPRECT sr, DWORD flags, LPDDBLTFX fx) {
     RECT d = dr ? *dr : full(SELF);
     if (flags & DDBLT_COLORFILL) {
+        if (!fx) return DDERR_INVALIDPARAMS;
         fill(SELF, d, (uint16_t)fx->dwFillColor);
     } else if (src) {
         Surf* s = as_surf(src);
+        if (!s) return DDERR_INVALIDPARAMS;
         RECT r = sr ? *sr : full(s);
-        if (flags & DDBLT_KEYSRCOVERRIDE)
+        if (flags & DDBLT_KEYSRCOVERRIDE) {
+            if (!fx) return DDERR_INVALIDPARAMS;
             blit(SELF, d, s, r, 1, fx->ddckSrcColorkey.dwColorSpaceLowValue,
                  fx->ddckSrcColorkey.dwColorSpaceHighValue);
-        else
+        } else {
             blit(SELF, d, s, r, (flags & DDBLT_KEYSRC) && s->has_ck, s->ck_lo, s->ck_hi);
+        }
     } else {
         fprintf(stderr, "[softdd] Blt flags 0x%lX with no source\n", flags);
     }
@@ -686,6 +763,7 @@ static HRESULT WINAPI s_BltBatch(IDirectDrawSurface* This, LPDDBLTBATCH b, DWORD
 static HRESULT WINAPI s_BltFast(IDirectDrawSurface* This, DWORD x, DWORD y, LPDIRECTDRAWSURFACE src,
                                LPRECT sr, DWORD trans) {
     Surf* s = as_surf(src);
+    if (!s) return DDERR_INVALIDPARAMS;
     RECT r = sr ? *sr : full(s);
     RECT d = { (LONG)x, (LONG)y, (LONG)x + (r.right - r.left), (LONG)y + (r.bottom - r.top) };
     blit(SELF, d, s, r, (trans & DDBLTFAST_SRCCOLORKEY) && s->has_ck, s->ck_lo, s->ck_hi);
@@ -742,8 +820,11 @@ static HRESULT WINAPI s_GetAttachedSurface(IDirectDrawSurface* This, LPDDSCAPS c
 static HRESULT WINAPI s_GetBltStatus(IDirectDrawSurface* This, DWORD f) { (void)This; (void)f; return DD_OK; }
 static HRESULT WINAPI s_GetCaps(IDirectDrawSurface* This, LPDDSCAPS c) { c->dwCaps = SELF->caps; return DD_OK; }
 static HRESULT WINAPI s_GetClipper(IDirectDrawSurface* This, LPDIRECTDRAWCLIPPER* c) {
+    if (!c) return DDERR_INVALIDPARAMS;
     *c = SELF->clip;
-    return SELF->clip ? DD_OK : DDERR_NOCLIPPERATTACHED;
+    if (!SELF->clip) return DDERR_NOCLIPPERATTACHED;
+    SELF->clip->lpVtbl->AddRef(SELF->clip);
+    return DD_OK;
 }
 static HRESULT WINAPI s_GetColorKey(IDirectDrawSurface* This, DWORD f, LPDDCOLORKEY k) {
     (void)f;
@@ -769,7 +850,11 @@ static void sync_dib_palette(Surf* s) {
     SetDIBColorTable(s->hdc, 0, 256, q);
 }
 static HRESULT WINAPI s_GetDC(IDirectDrawSurface* This, HDC* out) {
-    if (!SELF->hdc) SELF->hdc = CreateCompatibleDC(NULL);
+    if (!out) return DDERR_INVALIDPARAMS;
+    if (!SELF->hdc) {
+        SELF->hdc = CreateCompatibleDC(NULL);
+        if (!SELF->hdc) { *out = NULL; return DDERR_GENERIC; }
+    }
     SelectObject(SELF->hdc, SELF->hbm);
     sync_dib_palette(SELF);
     *out = SELF->hdc;
@@ -780,8 +865,11 @@ static HRESULT WINAPI s_GetOverlayPosition(IDirectDrawSurface* This, LPLONG x, L
     (void)This; (void)x; (void)y; return DDERR_UNSUPPORTED;
 }
 static HRESULT WINAPI s_GetPalette(IDirectDrawSurface* This, LPDIRECTDRAWPALETTE* p) {
+    if (!p) return DDERR_INVALIDPARAMS;
     *p = SELF->pal;
-    return SELF->pal ? DD_OK : DDERR_NOPALETTEATTACHED;
+    if (!SELF->pal) return DDERR_NOPALETTEATTACHED;
+    SELF->pal->lpVtbl->AddRef(SELF->pal);
+    return DD_OK;
 }
 static HRESULT WINAPI s_GetPixelFormat(IDirectDrawSurface* This, LPDDPIXELFORMAT pf) {
     (void)This;
@@ -810,6 +898,7 @@ static HRESULT WINAPI s_Initialize(IDirectDrawSurface* This, LPDIRECTDRAW dd, LP
 static HRESULT WINAPI s_IsLost(IDirectDrawSurface* This) { (void)This; return DD_OK; }
 static HRESULT WINAPI s_Lock(IDirectDrawSurface* This, LPRECT r, LPDDSURFACEDESC d, DWORD f, HANDLE e) {
     (void)f; (void)e;
+    if (!d) return DDERR_INVALIDPARAMS;
     fill_desc(SELF, d);
     d->dwFlags |= DDSD_LPSURFACE;
     d->lpSurface = SELF->bits + (r ? r->top * SELF->pitch + r->left * (SELF->bpp / 8) : 0);
@@ -823,6 +912,8 @@ static HRESULT WINAPI s_ReleaseDC(IDirectDrawSurface* This, HDC dc) {
 }
 static HRESULT WINAPI s_Restore(IDirectDrawSurface* This) { (void)This; return DD_OK; }
 static HRESULT WINAPI s_SetClipper(IDirectDrawSurface* This, LPDIRECTDRAWCLIPPER c) {
+    if (c) c->lpVtbl->AddRef(c);
+    if (SELF->clip) SELF->clip->lpVtbl->Release(SELF->clip);
     SELF->clip = c;
     return DD_OK;
 }
@@ -884,6 +975,7 @@ static ULONG WINAPI p_Release(IDirectDrawPalette* This) {
 static HRESULT WINAPI p_GetCaps(IDirectDrawPalette* This, LPDWORD c) { *c = ((Pal*)This)->caps; return DD_OK; }
 static HRESULT WINAPI p_GetEntries(IDirectDrawPalette* This, DWORD f, DWORD b, DWORD n, LPPALETTEENTRY e) {
     (void)f;
+    if (!e || b > 256 || n > 256 - b) return DDERR_INVALIDPARAMS;
     memcpy(e, ((Pal*)This)->e + b, n * sizeof *e);
     return DD_OK;
 }
@@ -892,6 +984,7 @@ static HRESULT WINAPI p_Initialize(IDirectDrawPalette* This, LPDIRECTDRAW d, DWO
 }
 static HRESULT WINAPI p_SetEntries(IDirectDrawPalette* This, DWORD f, DWORD b, DWORD n, LPPALETTEENTRY e) {
     (void)f;
+    if (!e || b > 256 || n > 256 - b) return DDERR_INVALIDPARAMS;
     memcpy(((Pal*)This)->e + b, e, n * sizeof *e);
     if (g_dd && g_dd->primary && g_dd->primary->pal == This && g_dd->primary->bpp == 8) present(g_dd->primary);
     return DD_OK;

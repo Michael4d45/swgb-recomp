@@ -84,7 +84,7 @@ does not fail the run; the report lists it first, with the first try's
 failure. Anything else fails the run however the retry went: a wrong picture
 (a shot over its share of differing pixels, a layout unlike its baseline), a
 crash (exit 3, a `=== fault`), a not-lifted stub (exit 2), an unresolved call
-(exit 5, `ICALL`), a missing shot, a film that did not play, a fault in the
+(exit 5, `ICALL`), a host resource failure (exit 6), a missing shot, a film that did not play, a fault in the
 same try as a timeout. The report heads such a check `FAIL: try 2 passed, but
 try 1 failed for more than time`, and each try's line says `FAIL (timing)` or
 `FAIL`; `summary.json`'s `tries` has `hard` for each. The retry still runs
@@ -180,9 +180,9 @@ What runs there:
 
 - **L0:** `keys`, `films`, `profile`, `inflate`, `coverage` and `cdaudio` build with clang (or `$CC`) `-m32`
   against win32hle's headers (`-DSWGB_WIN32HLE`, covering shared `keyscript.c`, `movie_core.c` and `profile_core.c`), and `tests/unit/test_tools.py`.
-  `scaler`, `present`, `resolve`, `pacing` and `recaudio` test the Windows host's own
-  presenter, cache, pacer and audio recorder and SKIP: the native host's counterparts are
-  win32hle's (`screen.c`, its `RECOMP_RESOLVE_CACHE`) or `src/linux`'s
+  `scaler`, `present`, `softdd`, `resolve`, `pacing` and `recaudio` test the Windows host's own
+  presenter, software DirectDraw, cache, pacer and audio recorder and SKIP: the native host's counterparts are
+  win32hle's (`screen.c`, `ddraw.c`, its `RECOMP_RESOLVE_CACHE`) or `src/linux`'s
   `framerate.c` and `movie.c`.
 - **L1-L3:** every check, through `conformance.py`, `res_check.py`,
   `soak.py` and `mp_pair.py`, which find the Linux host by themselves. The
@@ -220,6 +220,7 @@ Expect `--level functional --cc --retry 1` to pass with 11 checks skipped
 | `profile` | `tests/unit/profile_test.c` | `profile_core.c` (both hosts): return-address call detection, stack scanning, sample deduplication/counting, profile file output and `--profile*` arguments |
 | `cdaudio` | `tests/unit/cdaudio_test.c` | `cdaudio.c`'s core over an injected output sink (`cdaudio_test_sink`): `tests/data/tone.ogg` decoded (length, rate, tones, level) and seeked; MCI_STATUS counts, lengths and positions in ms, MSF and TMSF; track 2->3 samples and notify; CD & wave-out mixer lines, cubic taper (1/8 at 50%, silence at 1%), sound slider leaving music untouched; stop, pause and a second play abort/supersede notify; errors and `--music off` ([music.md](music.md)) |
 | `reg_isolate` | `tests/unit/reg_isolate_test.c` | `reg_isolate.c` private HKCU hive isolation (`--multi`): seeds only missing keys/values from a source hive, preserves existing private hive settings across launches, and never modifies the source hive |
+| `softdd` | `tests/unit/softdd_test.c` | `softdd.c` without the game: 1:1, clipped, overlapping same-surface scroll (all directions) and color-key blits at 8/16 bpp; back-buffer, z-buffer, palette and clipper COM lifetimes in all release orders with zero GDI handle leaks; exit code 6 diagnostics on `CreateDIBSection` failure |
 | `tools` | `tests/unit/test_tools.py` | the Python side, as above, plus test-folder creation (`ensure_game` resetting `player.nf*` and hive `Screen Size` to `800x600`), `perf_ab.py`'s figures and round-by-round ratio, `mp_pair.py`'s per-player options and sync-record compare, and `machine_paths.py` |
 
 They run on GitHub Actions (`.github/workflows/unit.yml`, `windows-latest`):
@@ -422,6 +423,7 @@ the end) and `summary.json`. The summary prints each run's outcome and every
 | 2 | a not-lifted stub |
 | 3 | a fault |
 | 5 | an unresolved indirect call (`coverage.c`; docs/lifting.md) |
+| 6 | a host resource failure (`softdd.c`: `CreateDIBSection` / surface allocation or `--record` `ffmpeg` launch) |
 
 The clicks are 800x600 game pixels unless `--screen` says otherwise: run it
 in a game folder whose Screen Size is 800 (it warns if the game sets another
