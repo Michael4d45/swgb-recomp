@@ -120,6 +120,45 @@ if(SWGB_TRACE)
   endif()
 endif()
 
+# Opt-in Whole Program Optimization (/GL + /LTCG) and Profile-Guided Optimization
+# (OFF, GEN, or USE). Both stay OFF by default so regular and integration builds
+# remain fast and RAM-friendly.
+option(SWGB_LTCG "enable MSVC Whole Program Optimization (/GL + /LTCG)" OFF)
+set(SWGB_PGO "OFF" CACHE STRING "MSVC Profile-Guided Optimization mode: OFF, GEN, or USE")
+set_property(CACHE SWGB_PGO PROPERTY STRINGS OFF GEN USE)
+set(SWGB_PGO_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "directory for PGO .pgd profile databases")
+
+string(TOUPPER "${SWGB_PGO}" _swgb_pgo)
+if(NOT _swgb_pgo MATCHES "^(OFF|GEN|USE)$")
+  message(FATAL_ERROR "SWGB_PGO must be OFF, GEN, or USE (got '${SWGB_PGO}')")
+endif()
+set(_swgb_gl OFF)
+if(SWGB_LTCG OR NOT _swgb_pgo STREQUAL "OFF")
+  set(_swgb_gl ON)
+endif()
+
+if(_swgb_gl)
+  target_compile_options(swgb PRIVATE /GL)
+  if(NOT SWGB_GEN_LIB)
+    target_compile_options(swgb_gen PRIVATE /GL)
+    set_target_properties(swgb_gen PROPERTIES STATIC_LIBRARY_OPTIONS "/LTCG")
+  endif()
+  set(_swgb_pgd "${SWGB_PGO_DIR}/swgbrecomp.pgd")
+  if(_swgb_pgo STREQUAL "GEN")
+    target_link_options(swgb PRIVATE /INCREMENTAL:NO /LTCG "/GENPROFILE:PGD=${_swgb_pgd}")
+    get_filename_component(_swgb_cl_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+    if(EXISTS "${_swgb_cl_dir}/pgort140.dll")
+      add_custom_command(TARGET swgb POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_swgb_cl_dir}/pgort140.dll" "$<TARGET_FILE_DIR:swgb>/pgort140.dll"
+        COMMENT "Copying pgort140.dll beside swgbrecomp.exe for PGO instrumentation")
+    endif()
+  elseif(_swgb_pgo STREQUAL "USE")
+    target_link_options(swgb PRIVATE /INCREMENTAL:NO /LTCG "/USEPROFILE:PGD=${_swgb_pgd}")
+  else()
+    target_link_options(swgb PRIVATE /INCREMENTAL:NO /LTCG)
+  endif()
+endif()
+
 # The output name keeps Windows' compatibility database off the host.
 set_target_properties(swgb PROPERTIES OUTPUT_NAME swgbrecomp)
 
