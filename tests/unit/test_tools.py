@@ -720,6 +720,9 @@ class ResCheck(unittest.TestCase):
         after[1000:1020, 1540:1560] = 200                   # the button's highlight
         after[100:104, 300:304] = 0                         # a unit walking
         self.assertEqual(res_check.popup_box(before, after), (810, 390, 1109, 689))
+        after[150:310, 440:452] = 0                         # distant herd > cols.max() * frac
+        after[20:150, 850:990] = 0                          # walking cluster above the dialog
+        self.assertEqual(res_check.popup_box(before, after), (810, 390, 1109, 689))
         self.assertIsNone(res_check.popup_box(before, before))
         rep = res_check.Report(quiet=True)
         self.assertTrue(res_check.check_centred(rep, before, after, 'dialog'))

@@ -96,10 +96,31 @@ def grey(a, name):
     return np.asarray(Image.open(p).convert('L'), dtype=np.int16)
 
 
+def _heaviest_run(indices, weights, max_gap=16):
+    """Return (start, end) of the contiguous run in sorted INDICES (bridging gaps
+    <= max_gap) whose WEIGHTS sum is largest."""
+    best = None
+    best_w = -1
+    start = int(indices[0])
+    prev = start
+    for x in indices[1:]:
+        xi = int(x)
+        if xi - prev > max_gap:
+            w = int(weights[start:prev + 1].sum())
+            if w > best_w:
+                best_w, best = w, (start, prev)
+            start = xi
+        prev = xi
+    w = int(weights[start:prev + 1].sum())
+    if w > best_w:
+        best = (start, prev)
+    return best
+
+
 def popup_box(before, after, frac=0.35):
-    """The box of what a window put over the screen: the columns, then the rows within
-    them, where many pixels changed (a unit walking or the button's highlight changes
-    few). None when nearly nothing changed."""
+    """The box of what a window put over the screen: the heaviest contiguous run of
+    columns, then rows within them, where many pixels changed (distant walking herds
+    or button highlights stay outside the dialog's run). None when nearly nothing changed."""
     import numpy as np
     if before is None or after is None or before.shape != after.shape:
         return None
@@ -108,10 +129,11 @@ def popup_box(before, after, frac=0.35):
     if cols.max() < 40:
         return None
     xs = np.nonzero(cols >= cols.max() * frac)[0]
-    x0, x1 = int(xs.min()), int(xs.max())
+    x0, x1 = _heaviest_run(xs, cols)
     rows = m[:, x0:x1 + 1].sum(1)
     ys = np.nonzero(rows >= rows.max() * frac)[0]
-    return x0, int(ys.min()), x1, int(ys.max())
+    y0, y1 = _heaviest_run(ys, rows)
+    return x0, y0, x1, y1
 
 
 class Report:
