@@ -291,16 +291,20 @@ win32hle's `LoadLibraryA` does not find `language.dll` on a `/mnt` drive),
 with stderr merged into stdout inside Linux (through `wsl.exe` the two reached
 the log with their own file positions and overwrote each other).
 
-Found on the Linux host, not in `dplay.c`:
+Fixed on the Linux host (2026-11-29):
 
-- **Chat lines and the Multiplayer Status dialog are not drawn.** The game
-  takes every line in (`[mp] chat from ...` in its log) and its vote counts,
-  but no shot shows the text or the dialog; the same game on Windows draws
-  both. The panel there also shows `UNIT-WORKERA1` where Windows shows the
-  unit's name, so a string lookup may be what is missing.
-- **Two Linux hosts cannot start a game without the play disc.** The setup
-  screen shows their version as `1.1` where a Windows host shows `CD 1.1`,
-  and Start Game does nothing. With a Windows player in the game it starts.
+- **Chat lines and HUD tooltips (`DrawTextA`):** win32hle's `u_DrawTextA` was a
+  stub that measured fixed width without drawing pixels; `hle_gdi_draw_text`
+  now renders single- and multi-line text with alignment, word wrap, clipping
+  and 8-bit live-palette matching. Chat lines, tooltips, and the Multiplayer
+  Status dialog all render in Linux-vs-Linux runs (`mp/base-3p`: 4/4 chat lines
+  drawn, 0 sync diffs). Unit names (`Worker`, `Command Center`) resolve cleanly
+  with win32hle's 16-bit `LoadStringA` ID mask.
+- **Two Linux hosts without `--cd` / `SWGB_CD`:** `cd_pick` in
+  `src/linux/main.c` now checks `dirname(exe)/disc` and complete/Steam game
+  folders (seeding an empty stand-in `D:` / `CDPath` when all campaign/media
+  assets are already on disk), so two Linux hosts show `CD 1.1` and start
+  multiplayer without needing a separate play disc.
 
 ### Recomp against the original
 

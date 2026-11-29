@@ -111,6 +111,7 @@ add_executable(swgb
   src/linux/framerate.c
   src/linux/profile.c
   src/linux/movie.c
+  src/linux/recaudio.c
   src/runtime/keyscript.c
   src/runtime/profile_core.c
   src/runtime/movie_core.c

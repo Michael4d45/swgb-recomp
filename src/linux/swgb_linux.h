@@ -39,4 +39,10 @@ void framerate_register(void);                      /* its wrappers: before the 
 void framerate_start(int headless);                 /* after hle_screen_open */
 void framerate_on_present(void);                    /* main.c's present count, holding the machine */
 
+/* recaudio.c: --record out.mp4 sound capture and muxing. */
+double linux_rec_clock_ms(void);
+void   linux_recaudio_init(void);
+void   linux_recaudio_start(double t0_ms, const char* mp4);
+void   linux_recaudio_finish(long frames, int fps);
+
 #endif

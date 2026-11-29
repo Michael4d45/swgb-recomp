@@ -6,6 +6,21 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Native Linux/macOS `--record out.mp4` audio capture and muxing
+  (`src/linux/recaudio.c`, `src/linux/main.c`, `cmake/native.cmake`,
+  win32hle `hle_dsound_mix_hook` / `hle_dsound_stats`): captures the
+  pre-master 44.1 kHz stereo mix (DirectSound SFX/MP3s, films, and CD music)
+  on muted headless runs, aligns to the shared monotonic recording clock,
+  trims/pads to exact video length, and muxes AAC into the mp4; enabled
+  `record/base`, `record/cc`, and `audio/base` on Linux in
+  `tools/checks/functional.py`.
+- Linux host multiplayer and text fixes: wired `DrawTextA` rendering in
+  win32hle (`hle_gdi_draw_text` with 8bpp live-palette matching, word wrap,
+  alignment, and clipping) so in-game chat lines and HUD tooltips render on
+  Linux; updated `cd_pick` in `src/linux/main.c` to auto-detect
+  `dirname(exe)/disc` and complete/Steam game installs so Linux hosts show
+  `CD 1.1` and start Linux-vs-Linux multiplayer without `--cd` / `SWGB_CD`;
+  re-verified Linux `soak.py --mode fight` and `--mode victory` pass.
 - Live `--smooth` toggle hotkey (`Alt+F11`) on Windows (`host.c`, `smooth.c`)
   and native Linux (`src/linux/main.c`, `src/linux/shims.c`), printing
   `[smooth] on` / `[smooth] off`, dropping stale history on re-enable, and
