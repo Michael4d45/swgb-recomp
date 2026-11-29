@@ -392,6 +392,49 @@ In the paired `--profile` run (mode 4), active game-thread samples fell from `47
 
 **Correctness.** 15-minute mixed-build LAN determinism check (`mp_pair.py --minutes 15 --activity busy`, A on `integration`, B on `alias-dedup`, `SWGB_MP_ANY_BUILD=1`): **PASS**, 206 shared sync records across 103 turns checked, 0 differences, 0 faults. Full Windows functional gate (`test.py --level functional --cc --retry 1`): **66 passed, 0 new, 0 flaky, 0 failed, 0 errors, 0 skipped** (27.8 min). WSL Linux verification: `compile_hosts.sh` (90/90 objects, 0 warnings), `test.py --level unit` (9 passed, 0 failed), `flags_selftest.c`, and Clang `-m32 -O2 -Wall -Wextra` on heaviest/EH lifted `.c` files with verified sibling `jmp *%edx` tail calls in `body_0064EBC0`.
 
+## Cross-block flag propagation and direct WndProc callback thunks (2026-11-29)
+
+Two `pcrecomp` improvements (pinned at `c9c3741` in `tools/pcrecomp_pin.sh`, PR `Michael4d45/pcrecomp#4`) eliminate the remaining `label_all` / dead-flag overhead in lifted code and remove per-message VEH kernel exceptions on Windows callbacks:
+
+- **Cross-block flag propagation & static switch resolution (`tools/lift/lift32.py`, `generate.py`):**
+  - Resolves static jump tables (`jmp [reg*4 + table]`, including external-arm tables such as `THIS_COD`'s `0x64C700`/`0x64DA00`) and IAT jump thunks (`jmp [iat_slot]`) automatically in `linear_disassemble_function` / `lift_function_linear`, avoiding `label_all` on 590 of 619 indirect-jump functions (including `body_006501E0`, `body_005F5A70`, `body_006094D0`, and `body_004BD170`).
+  - Runs 2-bit (`LIVE_TUPLE` / `LIVE_CF`) backward CFG live-flags analysis to elide dead flag writes (`_flag_a`, `_flag_b`, `_cf`, `_flag_k`, `recomp_flags_pack`, `recomp_flags_adc/sbb`) across basic blocks while preserving `inc`/`dec` CF pass-through, variable-count shift/rotate count-0 semantics, `adc`/`sbb`, `pushfd`/`lahf`, `RECOMP_FLAGS_OUT()` at calls/exits/tail calls, and EH catch handlers.
+  - Runs forward CFG reaching-flag-state propagation (`(setter, width)`) across single-predecessor and agreeing-predecessor block edges (resetting to unknown at entries, shared aliases, EH resume points, width/kind mismatches, and unresolved indirect jumps).
+  - Across base SWGB: `recomp_cond_*` calls fell from **`15,539` → `605` (-96.1%)** (`body_006501E0` `51 → 0`, `body_005F5A70` `0`, `body_006094D0` `0`), `_flag_a`/`_flag_k` writes fell **`138,030` → `92,835` (-32.7%)**, and removing 1,000-case `label_all` switches cut full `/O2` build wall time for **both** base + Clone Campaigns from **37.2 min → 1.1 min (~34× faster)**.
+- **Direct executable WndProc callback thunks (`runtime/native32/native32.c`, `native32.h`, `codepage.c`):**
+  - Allocates deduplicated 16-byte executable thunks (`mov eax, guest_va; jmp cb_tramp`) bypassing VEH page faults for `RegisterClass*`, `Set/GetWindowLong*`, `Set/GetClassLong*`, `GetClassInfo*`, `CallWindowProc*`, `DialogBox*`, `CreateDialog*`, `SetTimer`, `Enum*Windows`, `SetWindowsHookEx*`, and `CreateThread`, unwrapping thunk addresses back to guest VAs on queries and caching `PCRECOMP_FAULTTRACE` once at init (`native32_veh` no longer calls `getenv()` per exception).
+  - Standalone `CallWindowProcA` microbenchmark (`cb_bench`, 32-bit `/O2`): **`4,844.1 ns/call`** (20,000 VEH faults) → **`159.9 ns/call`** (500,000 calls, `0` VEH faults — **30.3× faster**).
+
+**Code size & full `/O2` build** (`-j 8`, MSVC `amd64_x86`, against `integration` alias-dedup `/O2`):
+
+| | Base before (`integration`) | Base after (`pcrecomp-perf`) | CC before (`integration`) | CC after (`pcrecomp-perf`) |
+|---|---|---|---|---|
+| Generated C lines / files | `1,803,509` / 24 files | **`1,388,602` / 18 files (-23.0%)** | `1,817,552` / 24 files | **`1,397,362` / 18 files (-23.1%)** |
+| Lift wall time (`run_lift.py`) | `17.2 s` | **`16.5 s`** | `17.0 s` | **`16.9 s`** |
+| `swgb*_gen.lib` size | `132.44 MB` | **`108.55 MB` (-18.0%)** | `133.23 MB` | **`108.96 MB` (-18.2%)** |
+| `swgbrecomp*.exe` size | `39.85 MB` | **`33.96 MB` (-14.8%)** | `40.13 MB` | **`34.14 MB` (-14.9%)** |
+| Combined full `/O2` wall time (`-j 8`) | `37.2 min` (`18.4 + 18.8 min`) | **`1.1 min`** (both hosts + 20 unit tests) | — | *(included in 1.1 min)* |
+
+**The game** (`tools/perf_ab.py --pairs --runs 3 --profile --scenario sk1440,late1440,late1440-off`, `integ` = `integration` `/O2` at `26a884b`, `perf` = `/O2` at `c9c3741`):
+
+| Scenario | build | CPU % of a core | frames drawn/s | shown/s | CPU ms a frame | `perf` / `integ` |
+|---|---|---|---|---|---|---|
+| Skirmish 2560x1440 (`sk1440`) | `integ` | 48 (42-78) | 185 (185-187) | 169 (166-174) | 2.65 (2.282-4.175) | |
+| | `perf` | 67 (37-97)\* | 185 (158-186) | 171 (155-175) | 3.58 (1.994-5.439)\* | **0.874 (0.858-2.052)** |
+| Late game 2560x1440 (`late1440`) | `integ` | 70 (67-72) | 138 (136-139) | 121 (120-124) | 5.36 (5.127-5.870) | |
+| | `perf` | **61 (59-87)** | **148 (137-152)** | **129 (127-131)** | **4.31 (4.286-6.256)** | **0.840 (0.799-1.066)** |
+| Late game 2560x1440 `--fps off` (`late1440-off`) | `integ` | 98 (98-98) | 316.5 (312-321) | 135 (134-136) | 3.34 (3.224-3.458) | |
+| | `perf` | 98 (98-98) | **426.5 (400-453)** | **145.5 (143-148)** | **2.52 (2.360-2.681)** | **0.754 (0.732-0.775)** |
+
+\* Random-map variance in round 2 of `sk1440` (`0.858` and `0.874` in the two matched runs).
+
+**Profile sample deltas** (`--profile`, mode 4, `late1440` and `late1440-off`):
+- `common_getenv_nolock` (previously called inside `native32_veh` on every WndProc exception): `21 → 0` (`late1440`) and `94 → 0` (`late1440-off`); unmapped `?` exception samples fell `37 → 2` (`late1440`) and `144 → 11` (`late1440-off`).
+- `recomp_cond_*` helper samples fell **`1,251 → 121` (-90.3%)** in `late1440` and **`1,644 → 285` (-82.7%)** in `late1440-off` (remaining calls live inside `body_0064EBC0`'s dynamic `jmp [0x7A2044]` indirect jump).
+- Hot lifted functions in `late1440`: `body_004BD170` `1,411 → 415` (-70.6%), `body_006094D0` `1,412 → 674` (-52.3%), `body_005F5A70` `2,415 → 1,291` (-46.5%), and `body_006501E0` `2,928 → 2,449` while drawing more frames (`138 → 145` FPS in the profile run).
+
+**Correctness.** 15-minute mixed-build LAN determinism check (`mp_pair.py --minutes 15 --activity busy`, A on `integration`, B on `pcrecomp-perf`, `SWGB_MP_ANY_BUILD=1`): **PASS**, 206 shared sync records across 103 turns checked, `0` differences, `0` faults. Windows functional gate (`test.py --level functional --cc --retry 1`): **67/67 passed** (`65/65` runtime/unit/MP/gameplay/widescreen/smooth/record/audio/films/present/perf + `2/2` `lift/base` and `lift/cc` against the fresh worktree lift, `0` flaky, `0` failed, `0` errors). `pcrecomp` tests: 15/15 `tools/lift/test_*.py` + `generate.py --selftest` + `native32_selftest.exe` (0 VEH callback faults). WSL Linux verification: `compile_hosts.sh` (`92/92` Clang `-m32` objects), `flags_selftest.c`, `test.py --level unit`, full `build-linux.sh` (`56 s`), and `test.py --level smoke` (**13/13 passed**, including `conformance/base` and `skirmish/base`).
+
 ## The GPU: `--present d3d11`
 
 Only the last step can move to the GPU: the game draws everything itself
@@ -491,9 +534,9 @@ by round. `--profile` adds a `--profile` run of each and its
   180 Hz). The scripted 2560x1440 fullscreen skirmish, in game: before,
   with `--fps 180`, 95% of a core for 143 frames drawn and 128 shown a
   second; after, 45% for 185 drawn and 180 shown.
-- Callbacks into the game's window procedure go through an exception each
-  (native32's VEH, which also calls `getenv` on every one); in game that is
-  ~2 a frame. pcrecomp's.
+- Callbacks into the game's window procedure now bypass VEH through direct
+  16-byte executable thunks in `native32.c` (`c9c3741`, above; 30.3× faster
+  per callback, `0` VEH faults, and `PCRECOMP_FAULTTRACE` cached once at init).
 - `/O2` for the whole lift: done (above), the default now. The shared
   `swgb_gen.lib` worktrees link is still the `/O1` one until the integrator
   next builds the generated code. Not tried: `/GL` (whole-program

@@ -16,8 +16,8 @@
 # DIR defaults to $PCRECOMP, else ../pcrecomp beside this repository.
 
 PCRECOMP_PIN_URL=https://github.com/Michael4d45/pcrecomp.git
-PCRECOMP_PIN_BRANCH=swgb-linux-palette
-PCRECOMP_PIN=26a884b1ed6a37f9797c8156347aa65a10d8e20b
+PCRECOMP_PIN_BRANCH=track/pcrecomp-perf
+PCRECOMP_PIN=c9c37418424599b4e64486644f312810ec5498d8
 
 # 0 when $1 is a git checkout whose HEAD has the pinned commit in its history.
 pcrecomp_pin_ok() {

@@ -6,6 +6,15 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `pcrecomp` performance pin (`c9c3741`, `tools/pcrecomp_pin.sh`,
+  [docs/performance.md](docs/performance.md)): cross-block CFG live-flags
+  analysis (dead flag elimination) and reaching-flag-state propagation with
+  automatic static jump-table / IAT thunk resolution (`recomp_cond_*` calls
+  `-96.1%`, dead flag writes `-32.7%`, combined base + CC `/O2` build
+  `37.2 min → 1.1 min`, late-game 2560×1440 `-16.0%` ms/frame paced and
+  `-24.6%` uncapped / `316.5 → 426.5` FPS), plus direct 16-byte executable
+  WndProc callback thunks in `native32.c` bypassing VEH (`4,844 → 160 ns/call`,
+  `30.3×` faster, `0` VEH callback faults, `PCRECOMP_FAULTTRACE` cached once).
 - Live `--smooth` toggle hotkey (`Alt+F11`) on Windows (`host.c`, `smooth.c`)
   and native Linux (`src/linux/main.c`, `src/linux/shims.c`), printing
   `[smooth] on` / `[smooth] off`, dropping stale history on re-enable, and
