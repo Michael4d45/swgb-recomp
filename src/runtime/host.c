@@ -783,8 +783,11 @@ static native32_shim_t g_shims[] = {
     { "mixerSetControlDetails", cdaudio_mixerSetControlDetails },
 };
 
-/* ---- muted by default -------------------------------------------------------
- * Test runs are silent unless --sound. */
+/* ---- session mute / unmute --------------------------------------------------
+ * Test runs are silent unless --sound. Windows persists an app's session
+ * volume and mute flag by executable path, so --sound / interactive runs
+ * explicitly clear mute and restore a 0% session/channel volume left by a
+ * prior muted test run without overwriting a user's non-zero mixer level. */
 static const GUID kCLSID_MMDeviceEnumerator =
     { 0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E } };
 static const GUID kIID_IMMDeviceEnumerator =
@@ -792,8 +795,8 @@ static const GUID kIID_IMMDeviceEnumerator =
 static const GUID kIID_IAudioSessionManager =
     { 0xBFA971F1, 0x4D5E, 0x40BB, { 0x93, 0x5E, 0x96, 0x70, 0x39, 0xBF, 0xBE, 0xE4 } };
 
-/* 1: muted; 2: there is no audio device; 0: failed. */
-static int mute_process(void) {
+/* 1: applied; 2: there is no audio device; 0: failed. */
+static int set_process_mute(int mute) {
     IMMDeviceEnumerator* en = NULL;
     IMMDevice* dev = NULL;
     IAudioSessionManager* mgr = NULL;
@@ -804,7 +807,21 @@ static int mute_process(void) {
     if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) { IMMDeviceEnumerator_Release(en); return 2; }
     if (SUCCEEDED(hr)) hr = IMMDevice_Activate(dev, &kIID_IAudioSessionManager, CLSCTX_ALL, NULL, (void**)&mgr);
     if (SUCCEEDED(hr)) hr = IAudioSessionManager_GetSimpleAudioVolume(mgr, &GUID_NULL, FALSE, &vol);
-    if (SUCCEEDED(hr)) hr = ISimpleAudioVolume_SetMute(vol, TRUE, NULL);
+    if (SUCCEEDED(hr)) {
+        if (mute) {
+            hr = ISimpleAudioVolume_SetMute(vol, TRUE, NULL);
+        } else {
+            float level = 1.0f;
+            DWORD wv = 0xFFFFFFFFu;
+            hr = ISimpleAudioVolume_SetMute(vol, FALSE, NULL);
+            int zero_master = SUCCEEDED(ISimpleAudioVolume_GetMasterVolume(vol, &level)) && level <= 0.0001f;
+            int zero_wave = waveOutGetVolume(NULL, &wv) == MMSYSERR_NOERROR && wv == 0;
+            if (zero_master || zero_wave) {
+                waveOutSetVolume(NULL, 0xFFFFFFFFu);
+                ISimpleAudioVolume_SetMasterVolume(vol, 1.0f, NULL);
+            }
+        }
+    }
     if (vol) ISimpleAudioVolume_Release(vol);
     if (mgr) IAudioSessionManager_Release(mgr);
     if (dev) IMMDevice_Release(dev);
@@ -895,10 +912,14 @@ int main(int argc, char** argv) {
     /* --headless runs again on a private desktop (native32_headless): there the
      * window can be visible, so it gets WM_PAINT, which the game's dialogs
      * draw from; muted unless PCRECOMP_MUTE says otherwise. */
+    int want_sound = 0;
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--sound")) want_sound = 1;
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--headless")) {
             int rc;
-            if (!GetEnvironmentVariableA("PCRECOMP_MUTE", NULL, 0)) SetEnvironmentVariableA("PCRECOMP_MUTE", "1");
+            if (!want_sound && !GetEnvironmentVariableA("PCRECOMP_MUTE", NULL, 0))
+                SetEnvironmentVariableA("PCRECOMP_MUTE", "1");
             if ((rc = native32_headless()) >= 0) return rc;
             g_hide = !GetEnvironmentVariableA("NATIVE32_HEADLESS", NULL, 0);
         }
@@ -999,7 +1020,7 @@ int main(int argc, char** argv) {
     if (!SetCurrentDirectoryA(game_full)) { fprintf(stderr, "cannot enter %s\n", game_full); return 1; }
     CoInitialize(NULL);
     if (!g_test_run) sound = 1;   /* playing: sound on */
-    int m = sound ? 1 : mute_process();
+    int m = sound ? (set_process_mute(0), 1) : set_process_mute(1);
     if (!m) {
         fprintf(stderr, "cannot mute the process audio session; pass --sound to run with sound\n");
         return 1;
