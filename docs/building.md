@@ -245,6 +245,7 @@ here. Unset means off unless the row says otherwise.
 | `SWGB_MP_ANY_BUILD` | both hosts, `dplay.c` | `1` on the hosting side: a joiner with another build is let in. For tests only (`mp_pair.py --run b=EXE` sets it) ([multiplayer.md](multiplayer.md)). |
 | `SWGB_PORT_BASE` | both hosts (`dplay.c`), `tools/mp_pair.py`, `tools/test.py` (`tools/checks/common.py`) | Base UDP/TCP port for DirectPlay discovery and multiplayer tests when `--mp-port` / `--port-base` is not passed (default `2300` in hosts/`mp_pair.py`, `2340` in `test.py`; [testing.md](testing.md)). |
 | `SWGB_NO_RESOLVE_CACHE` | Windows host, `resolve.c` | Set: the indirect-call cache is off, every call goes through the dispatch table's search ([performance.md](performance.md)). |
+| `SWGB_NO_TICK_PACE` | Windows host, `framerate.c` | Set (and not `0`): default in-game pacing draws at the display's refresh even when `--smooth` is off, instead of skipping redundant redraws between 20 Hz simulation steps ([performance.md](performance.md)). |
 | `SWGB_PAINT_HEADLESS` | Windows host, `present.c` | Set: a headless run still scales and paints into its window, so the presenter's cost is in the figures (`perf_ab.py` sets it) ([performance.md](performance.md)). |
 | `SWGB_MSG_TRACE` | Linux host | Set: logs the focus, key and paint messages the game window gets. |
 | `SWGB_CHILD_TRACE` | Linux host, `fields.c` | Set: logs the visible child windows (text fields, films) once a second. |
@@ -253,6 +254,7 @@ here. Unset means off unless the row says otherwise.
 | `NATIVE32_TRACE_EH` | pcrecomp `native32` | `1`: logs every guest exception and where it lands ([exceptions.md](exceptions.md)). |
 | `PCRECOMP` | `run_lift.py`, `build-linux.sh`, `setup.sh`, `tools/setup.ps1`, `tools/test.py`, `tools/steamstub_swgb.py` | The pcrecomp checkout. Default: `..\pcrecomp` beside this folder. |
 | `BUILD_DIR`, `BUILD_TYPE`, `CMAKE_ARGS` | `build.cmd`, `build-linux.sh` | The build folder (default `build`, `build-linux`), the CMake build type (default `RelWithDebInfo`) and more CMake options (`-DGEN_OPT=/Od`). |
+| `SWGB_LTCG`, `SWGB_PGO`, `SWGB_PGO_DIR` | `build.cmd` | Opt-in MSVC Whole Program Optimization (`SWGB_LTCG=ON`: `/GL` + `/LTCG`) and Profile-Guided Optimization (`SWGB_PGO=OFF\|GEN\|USE`, `.pgd` directory `SWGB_PGO_DIR`, default `BUILD_DIR`). Both default to `OFF`. |
 | `CC` | `build-linux.sh`, `setup.sh`, `tools/test.py` | The C compiler for the native host and the Linux units (default clang). |
 | `SWGB_STAR` | `tools/swgb/runner.py` (`test.py`, `soak.py`, `mp_pair.py`) | The folder that holds the test game folders, baselines and results. Default: `"star"` in git-ignored `tools/local.json`, else `work/` in this checkout ([testing.md](testing.md)). |
 | `SWGB_MAX_JOBS` | `tools/swgb/runner.py` (`test.py`) | Caps `--jobs` in `test.py` (else `max_jobs` in `tools/local.json`, or the machine's CPU cores) ([testing.md](testing.md)). |
@@ -273,7 +275,13 @@ machine in a report).
 `build\swgbrecomp.exe`. `-DGEN_OPT=/Od` (in `CMAKE_ARGS`) compiles the
 generated C unoptimized, much faster; the default is `/O2` (`/O1` until
 2026-11-26: [performance.md](performance.md#the-whole-lift-at-o2-2026-11-26-now-the-default),
-`-DGEN_OPT=/O1` for it: 10% shorter, 8-11% slower in a late game). On a
+`-DGEN_OPT=/O1` for it: 10% shorter, 8-11% slower in a late game).
+Whole Program Optimization (`-DSWGB_LTCG=ON` or `SWGB_LTCG=ON`) and
+Profile-Guided Optimization (`-DSWGB_PGO=GEN` to instrument with
+`/LTCG /GENPROFILE`, train and merge `.pgc` files with `pgomgr /merge`, then
+reconfigure with `-DSWGB_PGO=USE` for `/LTCG /USEPROFILE`; optional
+`-DSWGB_PGO_DIR=DIR` for the `.pgd` location, default `BUILD_DIR`) are
+supported and `OFF` by default. On a
 [recomp-netlab](https://github.com/sp00nznet/recomp-netlab) farm:
 `netlab build swgb-recomp` (recipe `projects/swgb-recomp.env`, `/Od`), which
 lands the build in `build-farm\`.

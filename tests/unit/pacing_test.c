@@ -1,12 +1,16 @@
-/* src/runtime/framerate.c's --fps pacing without the game: the file itself is
- * compiled in here, with a fake clock (timeGetTime) and a fake wait
- * (MsgWaitForMultipleObjects), against a game object and game screen at the
- * engine's own addresses. The game's idle runs a pass when
- * timeGetTime() - [screen+LAST] >= [screen+GATE], as sub_004F6EA0 does.
+/* src/runtime/framerate.c's --fps and tick-aware pacing without the game:
+ * the file itself is compiled in here, with a fake clock (timeGetTime) and a
+ * fake wait (MsgWaitForMultipleObjects), against a game object, world, main
+ * view and game screen at the engine's own addresses. The game's idle runs a
+ * pass when timeGetTime() - [screen+LAST] >= [screen+GATE], as sub_004F6EA0
+ * does, and the world steps when timeGetTime() - [world+STEP_T] >= 50 ms.
  *
  *   --fps 60 and 30: that many passes a second, the gate 16 and 17 ms in turn
- *   the default: the display's refresh, held to 30..1000
- *   a long pass (a hitch): no burst of passes to catch up
+ *   the default with --smooth or SWGB_NO_TICK_PACE: the display's refresh, 30..1000
+ *   the default with --smooth off: 20 Hz tick-locked when idle, full refresh on
+ *     input, scrolling, camera jumps, multiplayer, or live --smooth toggle;
+ *     paused games stay at the 20 Hz idle ceiling without spinning
+ *   a long pass (a hitch): no burst of passes to catch up, no false pause stall
  *   the menus (no game screen): the gate is left alone, the wait is 1 ms
  *   --fps, --fps off, --fps-log: what framerate_arg takes
  *
@@ -33,10 +37,15 @@ static DWORD fake_wait(DWORD ms) { g_now_us += (uint64_t)ms * 1000; g_waits++; g
 /* What framerate.c uses from the rest of the host. */
 uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp, g_cur_func;
 volatile long softdd_frames;
+int softdd_stop_after;
 void (*softdd_on_present)(const uint8_t* bits, int w, int h, int pitch, long frame);
 Surf* softdd_surf(void* iface) { (void)iface; return NULL; }
 static double g_refresh = 60;
 double present_refresh_hz(void) { return g_refresh; }
+static int g_wshot_pend;
+int present_wshot_pending(void) { return g_wshot_pend; }
+int smooth_on;
+int smooth_hooked;
 void mach_enter(void) {}
 void mach_leave(void) {}
 static void f0(void) {}
@@ -46,26 +55,51 @@ const uint32_t recomp_dispatch_count = 1;
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-static uint32_t g_game, g_screen;
+static uint32_t g_game, g_screen, g_world_obj, g_view_obj;
 static uint8_t g_guest[0x380000];   /* 0x0042xxxx..0x007Axxxx: the engine's globals' addresses */
+static int g_sim_paused;
 
 static void reset(double fps, int mode) {
     g_fps = fps;
     g_pace = 1;
+    g_no_tick_pace = 0;
+    smooth_on = 0;
+    smooth_hooked = 0;
+    softdd_stop_after = 0;
+    g_wshot_pend = 0;
+    g_sim_paused = 0;
     g_due = 0;
     g_seen = 0;
+    g_sc_seen = 0;
+    g_mode_seen = 0;
+    g_view_seen = 0;
+    g_view_ox = g_view_oy = 0;
+    g_active_until = 0;
+    g_active_set = 0;
+    g_tick_paced = 0;
+    g_step_seen = 0;
+    g_step_stalled = 0;
     MEM32(g_game + G_GAME_MODE) = mode;
+    MEM8(g_game + GAME_MP) = 0;
+    MEM32(g_game + G_GAME_WORLD) = g_world_obj;
+    MEM32(g_world_obj + WORLD_STEP_T) = fake_time();
+    MEM32(g_world_obj + WORLD_TIME) = 1000;
     MEM32(g_screen + SCREEN_LAST) = fake_time();
     MEM32(g_screen + SCREEN_GATE) = 1;               /* the game's own: 1 ms */
+    MEM32(g_screen + G_SCREEN_IFACE) = g_view_obj;
+    MEM32(g_view_obj + VIEW_AUTO_SCROLL) = 0;
+    MEM32(g_view_obj + VIEW_KEY_SCROLL) = 0;
+    MEM32(g_view_obj + VIEW_ORIGIN_X) = 100;
+    MEM32(g_view_obj + VIEW_ORIGIN_Y) = 100;
 }
 
-typedef struct { int passes, min_gap_ms, max_gap_ms; int gates[64]; int ngates; } run_t;
+typedef struct { int passes, steps, min_gap_ms, max_gap_ms; int gates[64]; int ngates; } run_t;
 
 /* The game's loop for `seconds` of fake time: PeekMessage finds nothing (pace), then the
- * idle runs a pass if the gate allows it; a pass costs work_us, the one at hitch_at_s
- * hitch_ms more. */
+ * idle runs a pass if the gate allows it; world steps every 50 ms unless g_sim_paused;
+ * a pass costs work_us, the one at hitch_at_s hitch_ms more. */
 static run_t loop(double seconds, int work_us, double hitch_at_s, int hitch_ms) {
-    run_t r = { 0, 1 << 30, 0 };
+    run_t r = { 0, 0, 1 << 30, 0 };
     uint64_t end = g_now_us + (uint64_t)(seconds * 1e6), start = g_now_us, last_pass = 0;
     int hitched = 0;
     while (g_now_us < end) {
@@ -73,7 +107,16 @@ static run_t loop(double seconds, int work_us, double hitch_at_s, int hitch_ms) 
         g_now_us += 20;                               /* the loop itself */
         uint32_t sc = g_screen, now = fake_time();
         if (now - MEM32(sc + SCREEN_LAST) >= MEM32(sc + SCREEN_GATE)) {
-            MEM32(sc + SCREEN_LAST) = now;
+            if (!g_sim_paused && now - MEM32(g_world_obj + WORLD_STEP_T) >= SIM_STEP_MS) {
+                MEM32(g_world_obj + WORLD_STEP_T) = now;
+                MEM32(g_world_obj + WORLD_TIME) += 75;
+                r.steps++;
+            }
+            if (!hitched && hitch_ms && g_now_us - start >= (uint64_t)(hitch_at_s * 1e6)) {
+                hitched = 1;
+                g_now_us += (uint64_t)hitch_ms * 1000;
+            }
+            MEM32(sc + SCREEN_LAST) = fake_time();
             if (last_pass) {
                 int gap = (int)((g_now_us - last_pass) / 1000);
                 if (gap < r.min_gap_ms) r.min_gap_ms = gap;
@@ -83,10 +126,6 @@ static run_t loop(double seconds, int work_us, double hitch_at_s, int hitch_ms) 
             r.passes++;
             if (r.ngates < 64) r.gates[r.ngates++] = (int)MEM32(sc + SCREEN_GATE);
             g_now_us += work_us;
-            if (!hitched && hitch_ms && g_now_us - start >= (uint64_t)(hitch_at_s * 1e6)) {
-                hitched = 1;
-                g_now_us += (uint64_t)hitch_ms * 1000;
-            }
         }
     }
     return r;
@@ -102,8 +141,11 @@ int main(void) {
         return 1;
     }
     uint8_t* game = (uint8_t*)calloc(1, 0x2000), *screen = (uint8_t*)calloc(1, 0x2000);
+    uint8_t* world = (uint8_t*)calloc(1, 0x100), *view = (uint8_t*)calloc(1, 0x1000);
     g_game = (uint32_t)(uintptr_t)game;
     g_screen = (uint32_t)(uintptr_t)screen;
+    g_world_obj = (uint32_t)(uintptr_t)world;
+    g_view_obj = (uint32_t)(uintptr_t)view;
     MEM32(GAME) = g_game;
     MEM32(g_game + G_GAME_SCREEN) = g_screen;
     MEM32(g_screen) = SCREEN_VTABLE;
@@ -126,15 +168,94 @@ int main(void) {
         }
     }
 
-    /* the default (no --fps): the display's refresh, held to 30..1000 */
+    /* the default (no --fps) with --smooth: the display's refresh, held to 30..1000 */
     static const double refresh[][2] = { { 60, 60 }, { 144, 144 }, { 10, 30 }, { 5000, 1000 } };
     for (int i = 0; i < 4; i++) {
         g_refresh = refresh[i][0];
         reset(0, 4);
+        smooth_on = 1;
         run_t r = loop(5, refresh[i][1] >= 1000 ? 300 : 1000, 0, 0);
         double got = r.passes / 5.0, want = refresh[i][1];
-        CHECK(got >= want * 0.97 && got <= want * 1.03 + 0.2, "refresh %.0f Hz: %.1f passes a second (want %.0f)", refresh[i][0], got, want);
-        printf("  refresh %-5.0f %7.1f passes/s (want %.0f)\n", refresh[i][0], got, want);
+        CHECK(got >= want * 0.97 && got <= want * 1.03 + 0.2, "refresh %.0f Hz (--smooth): %.1f passes/s (want %.0f)", refresh[i][0], got, want);
+        printf("  refresh %-5.0f %7.1f passes/s (want %.0f, --smooth)\n", refresh[i][0], got, want);
+    }
+
+    /* SWGB_NO_TICK_PACE opt-out: display refresh even with --smooth off */
+    {
+        g_refresh = 180;
+        reset(0, 4);
+        g_no_tick_pace = 1;
+        run_t r = loop(3, 1000, 0, 0);
+        double got = r.passes / 3.0;
+        CHECK(got >= 174 && got <= 186, "SWGB_NO_TICK_PACE 180 Hz: %.1f passes/s", got);
+        printf("  pacing opt-out %5.1f passes/s at 180 Hz\n", got);
+    }
+
+    /* tick-aware pacing (--smooth off, 180 Hz refresh): skips redundant redraws between 20 Hz ticks */
+    {
+        g_refresh = 180;
+        reset(0, 4);
+        (void)loop(0.5, 1000, 0, 0);                 /* let initial 250 ms entry grace expire */
+        run_t r = loop(5, 1000, 0, 0);
+        double pps = r.passes / 5.0, sps = r.steps / 5.0;
+        CHECK(pps >= 19.0 && pps <= 21.5, "tick-paced idle 180 Hz: %.1f passes/s (want ~20)", pps);
+        CHECK(sps >= 19.5 && sps <= 20.5, "tick-paced idle 180 Hz: %.1f steps/s (want 20)", sps);
+        printf("  pacing idle    %5.1f passes/s, %.1f steps/s at 180 Hz (--smooth off)\n", pps, sps);
+
+        /* live --smooth toggle (Alt+F11): jumps to 180 Hz, then drops back to 20 Hz when off */
+        smooth_on = 1;
+        run_t on = loop(2, 1000, 0, 0);
+        CHECK(on.passes / 2.0 >= 174 && on.passes / 2.0 <= 186, "live smooth on: %.1f passes/s", on.passes / 2.0);
+        smooth_on = 0;
+        run_t off = loop(3, 1000, 0, 0);
+        CHECK(off.passes / 3.0 >= 19.0 && off.passes / 3.0 <= 21.5, "live smooth off: %.1f passes/s", off.passes / 3.0);
+        printf("  pacing toggle  %5.1f -> %.1f passes/s (smooth on -> off)\n", on.passes / 2.0, off.passes / 3.0);
+
+        /* interactive input (mouse move) wakes at full refresh for ACTIVE_GRACE_MS, then settles */
+        mark_active(fake_time());
+        run_t burst = loop(0.2, 1000, 0, 0);
+        CHECK(burst.passes >= 32, "input burst (200 ms at 180 Hz): %d passes (want >= 32)", burst.passes);
+        (void)loop(0.1, 1000, 0, 0);                 /* finish remaining 50 ms of grace */
+        run_t calm = loop(2, 1000, 0, 0);
+        CHECK(calm.passes / 2.0 >= 19.0 && calm.passes / 2.0 <= 21.5, "post-input settle: %.1f passes/s", calm.passes / 2.0);
+        CHECK(is_interactive_msg(WM_MOUSEMOVE) && is_interactive_msg(WM_LBUTTONDOWN) &&
+              is_interactive_msg(WM_KEYDOWN) && is_interactive_msg(WM_PAINT) &&
+              !is_interactive_msg(WM_TIMER), "interactive message classification");
+
+        /* edge scroll, key scroll, and camera jump keep full 180 Hz responsiveness */
+        MEM32(g_view_obj + VIEW_AUTO_SCROLL) = 1;
+        run_t es = loop(1, 1000, 0, 0);
+        CHECK(es.passes >= 170, "edge scroll at 180 Hz: %d passes/s", es.passes);
+        MEM32(g_view_obj + VIEW_AUTO_SCROLL) = 0;
+        (void)loop(0.35, 1000, 0, 0);
+        MEM32(g_view_obj + VIEW_KEY_SCROLL) = 1;
+        run_t ks = loop(1, 1000, 0, 0);
+        CHECK(ks.passes >= 170, "key scroll at 180 Hz: %d passes/s", ks.passes);
+        MEM32(g_view_obj + VIEW_KEY_SCROLL) = 0;
+        (void)loop(0.35, 1000, 0, 0);
+        MEM32(g_view_obj + VIEW_ORIGIN_X) = 320;     /* minimap click / H jump */
+        run_t jump = loop(0.2, 1000, 0, 0);
+        CHECK(jump.passes >= 32, "camera jump at 180 Hz: %d passes in 200 ms", jump.passes);
+        (void)loop(0.1, 1000, 0, 0);
+
+        /* paused game (world stops stepping): does not spin at 180 Hz */
+        g_sim_paused = 1;
+        run_t pz = loop(3, 1000, 0, 0);
+        CHECK(pz.passes / 3.0 >= 18.0 && pz.passes / 3.0 <= 22.0, "paused at 180 Hz: %.1f passes/s (want ~20)", pz.passes / 3.0);
+        g_sim_paused = 0;
+
+        /* multiplayer keeps full display refresh so comms polling is never delayed */
+        MEM8(g_game + GAME_MP) = 1;
+        run_t mp = loop(2, 1000, 0, 0);
+        CHECK(mp.passes / 2.0 >= 174 && mp.passes / 2.0 <= 186, "multiplayer at 180 Hz: %.1f passes/s", mp.passes / 2.0);
+        MEM8(g_game + GAME_MP) = 0;
+
+        /* heavy 75 ms hitch during tick-paced idle: no false pause stall, next tick runs promptly */
+        (void)loop(0.35, 1000, 0, 0);
+        run_t th = loop(2, 1000, 0.5, 75);
+        CHECK(th.steps >= 37 && th.steps <= 40, "tick-paced hitch: %d steps in 2 s (want ~38)", th.steps);
+        printf("  pacing scroll/pause/mp/hitch OK (edge %d/s, pause %.1f/s, mp %.1f/s, hitch %d steps)\n",
+               es.passes, pz.passes / 3.0, mp.passes / 2.0, th.steps);
     }
     g_refresh = 60;
 

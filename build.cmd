@@ -10,5 +10,9 @@ if not defined VS (echo Visual Studio 2022 not found & exit /b 1)
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" amd64_x86 >nul || exit /b 1
 if not defined BUILD_DIR set "BUILD_DIR=build"
 if not defined BUILD_TYPE set "BUILD_TYPE=RelWithDebInfo"
-if not exist %BUILD_DIR%\build.ninja cmake -S . -B %BUILD_DIR% -G Ninja -DCMAKE_BUILD_TYPE=%BUILD_TYPE% %CMAKE_ARGS% || exit /b 1
-cmake --build %BUILD_DIR% %*
+set "_EXTRA_CMAKE="
+if defined SWGB_LTCG set "_EXTRA_CMAKE=%_EXTRA_CMAKE% -DSWGB_LTCG=%SWGB_LTCG%"
+if defined SWGB_PGO set "_EXTRA_CMAKE=%_EXTRA_CMAKE% -DSWGB_PGO=%SWGB_PGO%"
+if defined SWGB_PGO_DIR set "_EXTRA_CMAKE=%_EXTRA_CMAKE% -DSWGB_PGO_DIR=%SWGB_PGO_DIR%"
+if not exist "%BUILD_DIR%\build.ninja" cmake -S . -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=%BUILD_TYPE% %_EXTRA_CMAKE% %CMAKE_ARGS% || exit /b 1
+cmake --build "%BUILD_DIR%" %*
