@@ -179,16 +179,17 @@ def sides_crop(png, out):
 
 
 def view_marker_moved(png_a, png_b, x0, y0, x1, y1):
-    """The minimap's view frame (its white outline, and the cursor beside it) in two shots: the
-    mean x of the white pixels only shot A has, and of those only shot B has (the art's own white
-    is in both). None for a shot with fewer than 20."""
+    """The minimap's view frame (its pure-white outline, and the cursor beside it) in two
+    shots: the median x of pure-white (> 245) pixels only shot A has, and of those only shot
+    B has (the art's own white is in both; median ignores stray off-white/beacon pixels).
+    None for a shot with fewer than 20."""
     import numpy as np
     from PIL import Image
-    wa, wb = [(np.asarray(Image.open(p).convert('RGB'), dtype=np.int16)[y0:y1, x0:x1] > 220).all(axis=2) for p in (png_a, png_b)]
+    wa, wb = [(np.asarray(Image.open(p).convert('RGB'), dtype=np.int16)[y0:y1, x0:x1] > 245).all(axis=2) for p in (png_a, png_b)]
     out = []
     for m in (wa & ~wb, wb & ~wa):
         xs = np.nonzero(m)[1]
-        out.append(float(xs.mean()) + x0 if len(xs) >= 20 else None)
+        out.append(float(np.median(xs)) + x0 if len(xs) >= 20 else None)
     return tuple(out)
 
 

@@ -1060,6 +1060,8 @@ class Runner(unittest.TestCase):
                 dr = ImageDraw.Draw(im)
                 dr.rectangle((5, 5, 30, 30), outline=(255, 255, 255))      # the art's own white: in both
                 dr.rectangle((x - 25, 80, x + 25, 110), outline=(255, 255, 255))
+                if i == 0:
+                    dr.rectangle((350, 20, 390, 120), fill=(230, 230, 230))  # off-white minimap clutter
                 shots.append(os.path.join(d, '%d.png' % i))
                 im.save(shots[-1])
             xa, xb = runner.view_marker_moved(shots[0], shots[1], 0, 0, 400, 200)
