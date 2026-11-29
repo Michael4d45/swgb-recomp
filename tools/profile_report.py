@@ -102,7 +102,7 @@ class Symbols:
             fn = self.info.Name.decode("mbcs", "replace")
             # a helper compiled into the generated code (recomp_types.h's static
             # inlines that were not inlined): the lifted code's cost
-            if not fn.startswith("sub_") and mod.lower().endswith(".exe"):
+            if not is_lifted(fn) and mod.lower().endswith(".exe"):
                 li = LineInfo()
                 li.SizeOfStruct = ctypes.sizeof(LineInfo)
                 d32 = wt.DWORD()
@@ -190,9 +190,13 @@ def load(path):
 WAITS = {"wait_ms"}   # host functions that only wait (framerate.c)
 
 
+def is_lifted(fn):
+    return fn.startswith(("sub_", "body_", "@body_"))
+
+
 def kind(mod, fn, exe):
     if mod.lower() == exe:
-        return "lifted" if fn.startswith("sub_") else "lifted helper" if fn.endswith(" (gen)") else "host"
+        return "lifted" if is_lifted(fn) else "lifted helper" if fn.endswith(" (gen)") else "host"
     return mod
 
 
@@ -255,7 +259,7 @@ def main():
         if k == "lifted":
             lself[fn] += n
         if k in ("lifted", "lifted helper"):
-            owner = next((f for m, f in names if f.startswith("sub_")), None)
+            owner = next((f for m, f in names if is_lifted(f)), None)
             if owner:
                 lhelp[owner] += n
         if imp != "-":
@@ -268,7 +272,7 @@ def main():
             seen.add(f)
             chain.append(f)
             incl_fn["%s  [%s]" % (f, kind(m, f, exe))] += n
-            if f.startswith("sub_") and m.lower() == exe:
+            if is_lifted(f) and m.lower() == exe:
                 lincl[f] += n
         if a.callers:
             for i, f in enumerate(chain[:-1]):
