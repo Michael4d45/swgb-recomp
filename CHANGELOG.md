@@ -110,6 +110,16 @@ versions follow [SemVer](https://semver.org/).
   GDI copy 29-48%) at 2560x1440 and lowers late-game `--smooth` ms/frame by
   7.3%; `tools/present_bench.c` checks bit-exact banded uploads across all four
   filters including two distant bands, tap boundaries, coalescing and overflow.
+- `run_lift.py`: balanced C chunking (`--max-lines 75000`, `--solo-lines 15000`)
+  using LPT line-budget bin packing and heaviest-`sum(lines^2)`-first file
+  ordering (deprecated `--split`), plus parallel lifting across worker
+  processes (`--jobs`, default auto up to 8), and guarded hot-file properties
+  in `cmake/native.cmake`. Base C spreads evenly across 72 files (3.33-3.53 MB
+  each vs 0.23-17.90 MB; CC 74 files, 3.33-3.55 MB) with byte-identical
+  function bodies, cutting single-compiler peak `/O2` RAM 2.7x (2.8 GB to
+  1.02 GB), lifting `/O2` thread utilization from 17.5% to 96.4% without a
+  single-file tail stall, and speeding up the base lift 3.4x (77.2 s to
+  22.7 s).
 - Shared platform-neutral host code across Windows (`src/runtime`) and native
   Linux/macOS (`src/linux`): `keyscript.c` (window places, script runner and
   `--keys-live`), `profile_core.c` (`--profile` scan, sample table, file

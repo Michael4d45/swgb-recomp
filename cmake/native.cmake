@@ -68,10 +68,10 @@ set(SWGB_GEN_FLAGS -w ${GEN_OPT} -fno-strict-aliasing -fwrapv)
 # (docs/performance.md: tools/profile_report.py --hot picks them; a re-lift
 # moves functions between files, so pick them again). Windows compiles the
 # whole lift at /O2 and has no such list.
-set(GEN_HOT_FILES "recomp_0022.c;recomp_0040.c;recomp_0050.c;recomp_0051.c" CACHE STRING
+set(GEN_HOT_FILES "recomp_0003.c;recomp_0027.c;recomp_0048.c;recomp_0053.c;recomp_0067.c" CACHE STRING
     "generated files (names, ;-separated) compiled with GEN_HOT_OPT")
 set(GEN_HOT_OPT "-O2" CACHE STRING "optimization for GEN_HOT_FILES")
-set(CC_GEN_HOT_FILES "recomp_0022.c;recomp_0023.c;recomp_0040.c;recomp_0041.c;recomp_0050.c;recomp_0051.c;recomp_0052.c"
+set(CC_GEN_HOT_FILES "recomp_0033.c;recomp_0056.c;recomp_0062.c;recomp_0067.c"
     CACHE STRING "Clone Campaigns' generated files compiled with GEN_HOT_OPT")
 
 if(SWGB_GEN_LIB)
@@ -93,7 +93,9 @@ else()
   target_compile_options(swgb_gen PRIVATE ${SWGB_GEN_FLAGS})
   set(SWGB_GEN_FILE "$<TARGET_FILE:swgb_gen>")
   foreach(f IN LISTS GEN_HOT_FILES)
-    set_source_files_properties("${GEN_DIR}/${f}" PROPERTIES COMPILE_OPTIONS "${GEN_HOT_OPT}")
+    if(EXISTS "${GEN_DIR}/${f}")
+      set_source_files_properties("${GEN_DIR}/${f}" PROPERTIES COMPILE_OPTIONS "${GEN_HOT_OPT}")
+    endif()
   endforeach()
 endif()
 
@@ -172,7 +174,9 @@ if(SWGB_CC_GEN_LIB OR CC_GEN_SOURCES)
     target_compile_options(swgb_cc_gen PRIVATE ${SWGB_GEN_FLAGS})
     set(SWGB_CC_GEN_FILE "$<TARGET_FILE:swgb_cc_gen>")
     foreach(f IN LISTS CC_GEN_HOT_FILES)
-      set_source_files_properties("${CC_GEN_DIR}/${f}" PROPERTIES COMPILE_OPTIONS "${GEN_HOT_OPT}")
+      if(EXISTS "${CC_GEN_DIR}/${f}")
+        set_source_files_properties("${CC_GEN_DIR}/${f}" PROPERTIES COMPILE_OPTIONS "${GEN_HOT_OPT}")
+      endif()
     endforeach()
   endif()
   get_target_property(_cc_sources swgb SOURCES)

@@ -17,9 +17,11 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
+sys.path.insert(0, ROOT)
 
 import lift_check  # noqa: E402
 import res_check  # noqa: E402
+import run_lift  # noqa: E402
 import smooth_check  # noqa: E402
 import mp_pair  # noqa: E402
 import perf_ab  # noqa: E402
@@ -552,6 +554,83 @@ class LiftCheck(unittest.TestCase):
             funcs, dispatch, _ = lift_check.scan(d)
             self.assertEqual(list(funcs), ['sub_0062343B'])
             self.assertEqual(dispatch, ['sub_0062343B'])
+
+
+class BalancedLift(unittest.TestCase):
+    @staticmethod
+    def _fn(addr, nlines):
+        name = 'sub_%08X' % addr
+        body = 'void %s(void) {\n%s}\n' % (name, '    nop();\n' * max(0, nlines - 2))
+        return (body, addr, name)
+
+    def test_empty_and_single(self):
+        self.assertEqual(run_lift.pack_chunks([], max_lines=100, solo_lines=50), [])
+        one = [self._fn(0x401000, 10)]
+        chunks = run_lift.pack_chunks(one, max_lines=100, solo_lines=50)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual([c[2] for c in chunks[0]], ['sub_00401000'])
+
+    def test_tight_overflow_and_max_lines_below_solo(self):
+        # 60, 60, 45, 35 -> sum=200 <= 2 * 100, yet 2-bin LPT gives [60, 35]=95 and [60, 45]=105 > 100 -> 3 bins
+        items = [self._fn(0x401000 + i * 16, n) for i, n in enumerate((60, 60, 45, 35))]
+        chunks = run_lift.pack_chunks(items, max_lines=100, solo_lines=90)
+        self.assertEqual(len(chunks), 3)
+        for ch in chunks:
+            self.assertLessEqual(sum(run_lift._line_count(b) for b, _, _ in ch), 100)
+        # max_lines < solo_lines: items >= max_lines become solo instead of infinite loop
+        items2 = [self._fn(0x402000, 80), self._fn(0x402010, 30), self._fn(0x402020, 30)]
+        chunks2 = run_lift.pack_chunks(items2, max_lines=60, solo_lines=200)
+        self.assertEqual([len(ch) for ch in chunks2], [1, 2])
+        self.assertLessEqual(sum(run_lift._line_count(b) for b, _, _ in chunks2[1]), 60)
+        with self.assertRaises(ValueError):
+            run_lift.pack_chunks(items, max_lines=0)
+        with self.assertRaises(ValueError):
+            run_lift.pack_chunks(items, max_lines=100, solo_lines=-1)
+
+    def test_solo_isolation_and_alias_cluster_spreading(self):
+        # 1 giant solo func (16k), 10 consecutive 5k aliases, plus 100 small 250-line funcs
+        # Total non-solo = 50k + 25k = 75k; with max_lines=15000 -> 5 bins, 2 large aliases per bin
+        items = [self._fn(0x401000, 16000)]
+        items += [self._fn(0x500000 + i * 0x10, 5000) for i in range(10)]
+        items += [self._fn(0x600000 + i * 0x10, 250) for i in range(100)]
+        chunks = run_lift.pack_chunks(items, max_lines=15000, solo_lines=15000)
+        # Giant solo func must be first (recomp_0000.c)
+        self.assertEqual([(a, n) for _, a, n in chunks[0]], [(0x401000, 'sub_00401000')])
+        # Alias cluster (10 funcs of 5k) spread evenly across the 5 non-solo chunks (2 each)
+        non_solo = chunks[1:]
+        big_per_chunk = [sum(1 for b, _, _ in ch if run_lift._line_count(b) == 5000) for ch in non_solo]
+        self.assertEqual(big_per_chunk, [2] * 5)
+        # Functions within each chunk are sorted by address, and chunks are sorted heaviest sum(lines^2) first
+        for ch in chunks:
+            addrs = [a for _, a, _ in ch]
+            self.assertEqual(addrs, sorted(addrs))
+        sq = [sum(run_lift._line_count(b) ** 2 for b, _, _ in ch) for ch in chunks]
+        self.assertEqual(sq, sorted(sq, reverse=True))
+
+    def test_out_balanced_vs_legacy_split(self):
+        items = [self._fn(0x401000 + i * 16, 120 if i < 5 else 20) for i in range(15)]
+        emitted = []
+        out = run_lift.Out('unused', max_lines=200, solo_lines=150,
+                           writer=lambda path, idx, ch: emitted.append((idx, ch)))
+        for body, addr, name in items:
+            out.add(body, addr, name)
+        out.flush()
+        self.assertEqual(out.entries, [(a, n) for _, a, n in items])
+        flat = [(a, n) for _, ch in emitted for _, a, n in ch]
+        self.assertEqual(sorted(flat), sorted((a, n) for _, a, n in items))
+        self.assertEqual(len(flat), len(items))
+        self.assertEqual([idx for idx, _ in emitted], list(range(len(emitted))))
+
+        # Legacy split=4 produces ceil(15/4) = 4 chunks in add order
+        emitted_legacy = []
+        out_leg = run_lift.Out('unused', split=4,
+                               writer=lambda path, idx, ch: emitted_legacy.append((idx, ch)))
+        for body, addr, name in items:
+            out_leg.add(body, addr, name)
+        out_leg.flush()
+        self.assertEqual([len(ch) for _, ch in emitted_legacy], [4, 4, 4, 3])
+        self.assertEqual([(a, n) for _, ch in emitted_legacy for _, a, n in ch],
+                         [(a, n) for _, a, n in items])
 
 
 class ResCheck(unittest.TestCase):

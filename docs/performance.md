@@ -219,6 +219,36 @@ comparison. Either way one file, `recomp_0039.c`, is most of the wall time
 wall time of a build and nothing stalled. Peak memory stays far below the
 machine's 32 GB.
 
+### Balanced C chunking (2026-11-28)
+
+Fixed 400-function chunking (`--split 400`) clustered large switch-heavy
+alias functions together (`recomp_0039.c`: 17.90 MB, 416k lines, 53 bodies
+over 3k lines), leaving 19 of 20 threads idle for most of the build.
+`run_lift.py` now packs functions with Longest-Processing-Time-first (LPT)
+line-budget chunking (`--max-lines 75000`, isolating any function
+`>= --solo-lines 15000` into its own file, sorting chunks heaviest
+`sum(lines^2)` first so Ninja starts long poles at t=0, and keeping
+`--split` as a deprecated override) and lifts across parallel worker
+processes (`--jobs`, default auto up to 8):
+
+| | `--split 400` (`main`) | Balanced (`--max-lines 75000`) |
+|---|---|---|
+| Base generated files / size range | 53 files (`0.23-17.90 MB`) | 72 files (`3.33-3.53 MB`, `74,649-74,665` lines) |
+| Clone Campaigns files / size range | 53 files (`0.24-16.74 MB`) | 74 files (`3.33-3.55 MB`, `74,277-74,292` lines) |
+| Base lift wall time (`run_lift.py`) | 77.2 s (`--jobs 1`) | 22.7 s (parallel default, byte-identical) |
+| Base `/O2` wall time (`swgb`) | 34.0 min (`2,036 s`, `-j 20`) | 20.6 min (`1,234.0 s`, `-j 10`*) |
+| ... summed compile time (`swgb_gen`) | 7,113 s (17.5% avg thread util) | 11,893.4 s across 73 objs (96.4% of `-j 10`*) |
+| ... slowest file / 2nd slowest | `recomp_0039.c` (1,970 s) / `0035` (908 s) | `recomp_0001.c` (741.8 s, ends 492 s early) / `0015` (563.1 s) |
+| One compiler's peak / all active `cl.exe`s | 2.8 GB / 6.8 GB | 1.02 GB / 7.61 GB |
+| `swgb_gen.lib` / `swgbrecomp.exe` | 396 MB / 124.3 MB | 398.7 MB / 124.5 MB |
+
+\* `-j 10` was sized dynamically from 12.32 GB free commit on a pagefile-less
+32 GB machine after probing `recomp_0000.c` (`0.82 GB`, `22.4 s`), and ran
+concurrently with external `cl.exe` activity (up to 32 `cl.exe` processes
+at once, inflating per-file times; ~12.3 min uncontended `-j 10` equivalent
+at the `7,113 s` baseline sum). All 20,820 base and 21,069 CC function
+bodies remain byte-identical (`tools/lift_check.py`).
+
 **The game** (`tools/perf_ab.py --pairs --runs 5`: both builds at once in
 each round, the first build first in even rounds; figures are medians of the
 seconds, from 20 s into the game to its end; "ms a frame" is the process's
