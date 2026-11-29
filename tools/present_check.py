@@ -176,6 +176,27 @@ def game_mode(text):
     return [(int(x), int(y)) for x, y in modes]
 
 
+def probe_cursor(text, pr, keys_lines):
+    """Game cursor (gx, gy) logged for probe PR between its before and after shots,
+    immune to earlier interleaved lines shifting move_index."""
+    b = os.path.basename(pr["before"])
+    a = os.path.basename(pr["after"])
+    i0 = text.find(b)
+    i1 = text.find(a, i0) if i0 >= 0 else -1
+    if i0 >= 0 and i1 > i0:
+        seg = text[i0:i1]
+        m = re.search(r"window (-?\d+),(-?\d+) -> game (-?\d+),(-?\d+)", seg)
+        if m:
+            return int(m.group(3)), int(m.group(4))
+        m = re.search(r"move (-?\d+),(-?\d+)", seg)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    i = pr["move_index"]
+    if i < len(keys_lines):
+        return int(keys_lines[i][2]), int(keys_lines[i][3])
+    return None
+
+
 def judge_edges(results, group, text, script, mode_hint=None):
     pics = pictures(text, script)
     keys_lines = re.findall(r"\[keys\] window (-?\d+),(-?\d+) -> game (-?\d+),(-?\d+)", text)
@@ -202,9 +223,9 @@ def judge_edges(results, group, text, script, mode_hint=None):
             ok = d >= SCROLLED
             detail = f"the view changed {d * 100:.1f}% ({'scrolled' if ok else 'did NOT scroll'})"
             # the edge's own game pixel: the cursor must reach 0 / W-1 / H-1
-            i = pr["move_index"]
-            if i < len(keys_lines):
-                gx, gy = int(keys_lines[i][2]), int(keys_lines[i][3])
+            pos = probe_cursor(text, pr, keys_lines)
+            if pos is not None:
+                gx, gy = pos
                 want = {"right": gx == gw - 1, "left": gx == 0, "bottom": gy == gh - 1, "top": gy == 0}[pr["side"]]
                 detail += f"; the game saw the cursor at {gx},{gy}"
                 ok = ok and want

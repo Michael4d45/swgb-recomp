@@ -81,6 +81,23 @@ class Screens(unittest.TestCase):
         self.assertEqual(s.steps[-1][1], 'on:' + swgb_runner.LOAD_TRIGGER)
         self.assertEqual(end, present_check.POST_LOAD)
 
+    def test_present_check_probe_cursor_handles_interleaved_logs(self):
+        try:
+            import present_check
+        except ImportError:
+            self.skipTest('no numpy/PIL')
+        log = (
+            "[key[present] 1.0 s: 185 presents\n"
+            "s] window 1280,720 -> game 960,540\n"
+            "[shot] frame 1 -> p_14a.bmp\n"
+            "[keys] window 2559,720 -> game 1919,540\n"
+            "[keys] window 1280,720 -> game 960,540\n"
+            "[shot] frame 2 -> p_14b.bmp\n"
+        )
+        keys_lines = re.findall(r"\[keys\] window (-?\d+),(-?\d+) -> game (-?\d+),(-?\d+)", log)
+        pr = {'before': 'out/p_14a.bmp', 'after': 'out/p_14b.bmp', 'move_index': 2}
+        self.assertEqual(present_check.probe_cursor(log, pr, keys_lines), (1919, 540))
+
     def test_hud_inside_the_screen_and_its_panels(self):
         # every HUD place is on the interface band under the map, the minimap's centre in its panel
         for size in (800, 1024, 1280, (1920, 1080), (1366, 768), (1024, 600)):
@@ -723,6 +740,10 @@ class ResCheck(unittest.TestCase):
         after[150:310, 440:452] = 0                         # distant herd > cols.max() * frac
         after[20:150, 850:990] = 0                          # walking cluster above the dialog
         self.assertEqual(res_check.popup_box(before, after), (810, 390, 1109, 689))
+        split = after.copy()
+        split[490:516, 810:1110] = before[490:516, 810:1110]  # 26 px vertical & horizontal internal gaps
+        split[390:690, 960:986] = before[390:690, 960:986]
+        self.assertEqual(res_check.popup_box(before, split), (810, 390, 1109, 689))
         self.assertIsNone(res_check.popup_box(before, before))
         rep = res_check.Report(quiet=True)
         self.assertTrue(res_check.check_centred(rep, before, after, 'dialog'))

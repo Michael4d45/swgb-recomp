@@ -96,7 +96,7 @@ def grey(a, name):
     return np.asarray(Image.open(p).convert('L'), dtype=np.int16)
 
 
-def _heaviest_run(indices, weights, max_gap=16):
+def _heaviest_run(indices, weights, max_gap=64):
     """Return (start, end) of the contiguous run in sorted INDICES (bridging gaps
     <= max_gap) whose WEIGHTS sum is largest."""
     best = None
